@@ -3,31 +3,16 @@
 #
 # Stage selene's Mali graphics stack before AERA starts.
 #
-# The graphics blobs live in a blob store on the `rescue` partition
-# (/dev/block/by-name/rescue, mmcblk0p50): a plain ext4 volume with no
-# encryption and no device-mapper, so it is readable before anything maps
-# `super`.
+# This runs at `on post-fs` in init.recovery.mt6768.rc, before init
+# starts any service class. `exec` makes init wait for it.
 #
-# That matters because selene uses dynamic partitions: `vendor` lives inside
-# `super`, so there is no usable /vendor until AERA maps the logical partition
-# in-process - which happens a second *after* the recovery UI initialises the
-# GPU. Reading the blob store removes that ordering dependency entirely.
+# selene uses dynamic partitions: vendor/system are inside `super`.
+# The Mali driver at /vendor/lib64/egl/libGLES_mali.so needs libraries
+# from BOTH /vendor and /system (libui.so, libnativewindow.so, etc.).
+# We bind-mount the real partitions so the driver finds all its deps.
 #
-# Blob store layout (written once with `adb push`):
-#
-#   <rescue>/aera-gpu/vendor/lib64/{*.so, egl/*.so, hw/*.so}
-#   <rescue>/aera-gpu/system/lib64/*.so
-#
-# Nothing on the real system/vendor partitions is modified.
-#
-# The blob store is used in place: ro.aera.gpu.mali_driver and friends name
-# /gpu-rescue/... directly and /gpu/lib64 holds soname links into it. There is
-# deliberately no bind mount - see the comment above
-# PRODUCT_DEFAULT_PROPERTY_OVERRIDES in device.mk for why.
-#
-# This script runs from `on post-fs` in init.recovery.mt6768.rc, before init
-# starts any service class, and `exec` makes init wait for it. It must NOT exec
-# /system/bin/recovery: init starts the recovery service itself.
+# The blob store on `rescue` holds gralloc.mt6768.so (gralloc1 shim)
+# which is NOT on the stock vendor. Everything else comes from stock.
 
 export PATH=/system/bin:/sbin:/vendor/bin
 LOG=/tmp/aera-gpu-boot.log
@@ -35,22 +20,34 @@ LOG=/tmp/aera-gpu-boot.log
 
 log() { echo "$*" >> "$LOG"; }
 
-BLOB=/gpu-rescue/aera-gpu
+mkdir -p /gpu /gpu-rescue /gpu/stock-vendor /gpu/stock-system
 
-mkdir -p /gpu /gpu-rescue
-
-# Mount the blob store read-only. It is a plain block device, so this works
-# regardless of what init has or has not mounted yet.
+# Mount the blob store (for gralloc1 shim)
 if ! grep -qs " /gpu-rescue " /proc/mounts; then
     mount -o ro /dev/block/by-name/rescue /gpu-rescue 2>/dev/null &&
         log "mounted rescue -> /gpu-rescue" ||
         log "could not mount rescue"
 fi
 
+# Bind-mount real vendor (dm-6) and system (dm-4) so Mali driver finds deps
+# These are the logical partitions mapped by init before on post-fs runs
+if ! grep -qs " /gpu/stock-vendor " /proc/mounts; then
+    mount --bind /vendor /gpu/stock-vendor 2>/dev/null &&
+        log "bound /vendor -> /gpu/stock-vendor" ||
+        log "could not bind /vendor"
+fi
+
+if ! grep -qs " /gpu/stock-system " /proc/mounts; then
+    mount --bind /system_root /gpu/stock-system 2>/dev/null &&
+        log "bound /system_root -> /gpu/stock-system" ||
+        log "could not bind /system_root"
+fi
+
+# Verify the three critical blobs exist
 for f in \
-    "$BLOB/vendor/lib64/egl/libGLES_mali.so" \
-    "$BLOB/vendor/lib64/hw/hwcomposer.mt6768.so" \
-    "$BLOB/vendor/lib64/hw/gralloc.mt6768.so"; do
+    "/vendor/lib64/egl/libGLES_mali.so" \
+    "/vendor/lib64/hw/hwcomposer.mt6768.so" \
+    "/gpu-rescue/aera-gpu/vendor/lib64/hw/gralloc.mt6768.so"; do
     if [ -f "$f" ]; then
         log "present: $f"
     else
@@ -58,11 +55,8 @@ for f in \
     fi
 done
 
-if [ -f "$BLOB/vendor/lib64/egl/libGLES_mali.so" ]; then
-    sh /system/bin/selene-gpu-libraries.sh >> "$LOG" 2>&1 || log "library staging failed"
-    log "staged: $(ls /gpu/lib64 2>/dev/null | wc -l) libraries in /gpu/lib64"
-else
-    log "blob store empty at $BLOB; GPU backend will fall back to software"
-fi
+# Stage soname links from real partitions + blob store
+sh /system/bin/selene-gpu-libraries.sh >> "$LOG" 2>&1 || log "library staging failed"
+log "staged: $(ls /gpu/lib64 2>/dev/null | wc -l) libraries in /gpu/lib64"
 
 log "done"
