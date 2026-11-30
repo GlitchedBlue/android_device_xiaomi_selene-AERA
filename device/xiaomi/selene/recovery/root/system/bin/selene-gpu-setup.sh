@@ -7,8 +7,8 @@
 # starts any service class. `exec` makes init wait for it.
 #
 # selene uses dynamic partitions: vendor/system are inside `super`.
-# `vendor` is dm-6 and `system` is dm-4 on this device. The ramdisk's
-# /vendor directory is EMPTY -- the real vendor only appears after the
+# `vendor` is dm-6 (pl_b, erofs) and `system` is dm-4 (system_ext_a) on this device.
+# The ramdisk's /vendor directory is EMPTY -- the real vendor only appears after the
 # logical partition is mapped and mounted. So we bind-mount the real
 # device nodes ourselves and point the GPU staging at those paths.
 #
@@ -48,7 +48,7 @@ for misc in mali0 ion; do
 done
 
 # ---------------------------------------------------------------------------
-# Mount the real vendor (dm-6) read-only under /gpu/stock-vendor.
+# Mount the real vendor (dm-6, erofs) read-only under /gpu/stock-vendor.
 # The ramdisk /vendor is an empty directory, so bind-mounting it is useless.
 # ---------------------------------------------------------------------------
 VENDOR_DEV=""
@@ -64,7 +64,7 @@ for candidate in \
 done
 
 if [ -n "$VENDOR_DEV" ]; then
-    if mount -o ro "$VENDOR_DEV" /gpu/stock-vendor 2>/dev/null; then
+    if mount -o ro -t erofs "$VENDOR_DEV" /gpu/stock-vendor 2>/dev/null; then
         log "mounted $VENDOR_DEV -> /gpu/stock-vendor"
     else
         log "could not mount $VENDOR_DEV"
