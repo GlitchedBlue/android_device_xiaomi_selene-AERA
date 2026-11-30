@@ -41,7 +41,7 @@ for directory in \
         [ -f "$library" ] || continue
         name=${library##*/}
         case "$name" in
-            libc.so|libdl.so|libm.so|libdl_android.so) continue ;;
+            libc.so|libdl.so|libm.so) continue ;;
         esac
         ln -sf "$library" "/gpu/lib64/$name" 2>/dev/null || true
     done

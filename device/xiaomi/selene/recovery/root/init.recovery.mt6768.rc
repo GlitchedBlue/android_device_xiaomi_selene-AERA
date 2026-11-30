@@ -27,24 +27,9 @@ on post-fs
 
 # GPU staging: map partitions, bind-mount, stage libraries.
 #
-# This runs as a service, not as an `exec` in post-fs, because it has to wait
-# for the logical partition mapping. The mapping is done by AERA's recovery
-# application (it logs "Symlinking /dev/block/dm-N => /dev/block/by-name/vendor"),
-# which starts well after init's post-fs. The script polls for the symlink,
-# so blocking init there would only add boot time.
-#
-# The service is in class core (recovery's init only starts core and main),
-# and it is a oneshot so it runs exactly once.
-service selene.gpu.setup /system/bin/sh /system/bin/selene-gpu-setup.sh
-    class core
-    user root
-    group root system
-    oneshot
-    seclabel u:r:recovery:s0
-
-on post-fs
-    exec u:r:update_engine:s0 root root -- /system/bin/mtk_plpath_utils
-    start mtk.plpath.utils.link
+# This runs as an `exec` on post-fs so it completes before the recovery UI
+# starts. It waits for dm-6 to be stable (have name and size) then mounts.
+    exec u:r:recovery:s0 root root -- /system/bin/selene-gpu-setup.sh
 
 on property:ro.crypto.state=encrypted && property:ro.crypto.type=file
     install_keyring
