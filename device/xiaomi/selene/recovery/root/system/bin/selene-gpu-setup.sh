@@ -24,6 +24,30 @@ log() { echo "$*" >> "$LOG"; }
 mkdir -p /gpu /gpu/stock-vendor /gpu/stock-system
 
 # ---------------------------------------------------------------------------
+# Map dynamic partitions (dm-4=system, dm-5=product, dm-6=vendor) and create
+# by-name symlinks. The kernel exposes them as /sys/block/dm-* but ueventd
+# may not create the /dev/block/dm-* nodes in recovery.
+mkdir -p /dev/block
+for i in 0 1 2 3 4 5 6; do
+    [ -b /dev/block/dm-$i ] || mknod /dev/block/dm-$i b 253 $i 2>/dev/null
+done
+mkdir -p /dev/block/by-name
+ln -sf /dev/block/dm-4 /dev/block/by-name/system 2>/dev/null
+ln -sf /dev/block/dm-6 /dev/block/by-name/vendor 2>/dev/null
+ln -sf /dev/block/dm-5 /dev/block/by-name/product 2>/dev/null
+
+# ---------------------------------------------------------------------------
+# Create Mali and ION device nodes (kernel creates them under /sys/class/misc/
+# but ueventd may not run in recovery; create them manually from the misc major
+# and the dynamic minors exposed in sysfs).
+for misc in mali0 ion; do
+    minor=$(cat /sys/class/misc/$misc/dev 2>/dev/null | cut -d: -f2)
+    if [ -n "$minor" ]; then
+        mknod /dev/$misc c 10 $minor 2>/dev/null && log "created /dev/$misc (10:$minor)"
+    fi
+done
+
+# ---------------------------------------------------------------------------
 # Mount the real vendor (dm-6) read-only under /gpu/stock-vendor.
 # The ramdisk /vendor is an empty directory, so bind-mounting it is useless.
 # ---------------------------------------------------------------------------
