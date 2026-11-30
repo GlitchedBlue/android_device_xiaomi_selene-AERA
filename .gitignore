@@ -16,3 +16,11 @@ Thumbs.db
 *.token
 .env
 .env.*
+
+# Recovered scratch: old Windows temp scripts, boot images and vendor dumps.
+# Large and irrelevant to the device tree; kept locally only.
+recovered-temp/
+
+# Python bytecode
+__pycache__/
+*.pyc

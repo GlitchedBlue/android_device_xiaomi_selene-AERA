@@ -31,6 +31,7 @@ for directory in \
     "$SYSTEM_REAL/system/lib64/vndk-sp-32" \
     "$VENDOR_REAL/lib64" \
     "$VENDOR_REAL/lib64/mt6768" \
+    "$VENDOR_REAL/lib64/hw" \
     "$BLOB_SYSTEM/lib64" \
     "$BLOB_SYSTEM/lib64/vndk-31" \
     "$BLOB_SYSTEM/lib64/vndk-sp-31" \
@@ -46,10 +47,19 @@ for directory in \
     done
 done
 
-# libGLES_mali.so is the combined EGL/GLES driver; expose the usual sonames
-for library in libGLESv1_CM.so libGLESv2.so libEGL.so; do
-    ln -sf "$VENDOR_REAL/lib64/egl/libGLES_mali.so" "/gpu/lib64/$library" 2>/dev/null || true
-done
+# libGLES_mali.so is the combined EGL/GLES driver; expose the usual sonames.
+# Prefer the real vendor copy; fall back to the blob store.
+MALI_DRIVER=""
+if [ -f "$VENDOR_REAL/lib64/egl/libGLES_mali.so" ]; then
+    MALI_DRIVER="$VENDOR_REAL/lib64/egl/libGLES_mali.so"
+elif [ -f "$BLOB_VENDOR/lib64/egl/libGLES_mali.so" ]; then
+    MALI_DRIVER="$BLOB_VENDOR/lib64/egl/libGLES_mali.so"
+fi
+if [ -n "$MALI_DRIVER" ]; then
+    for library in libGLESv1_CM.so libGLESv2.so libEGL.so; do
+        ln -sf "$MALI_DRIVER" "/gpu/lib64/$library" 2>/dev/null || true
+    done
+fi
 
 # hw_get_module() resolves HAL modules under <search path>/hw, and the gralloc1
 # shim looks for the MediaTek allocator next to itself. Put the modules where
@@ -66,4 +76,13 @@ for module in \
     elif [ -f "$VENDOR_REAL/lib64/hw/$module" ]; then
         ln -sf "$VENDOR_REAL/lib64/hw/$module" "/gpu/lib64/hw/$module"
     fi
+done
+
+# The MediaTek vendor ships some modules under lib64/mt6768 and some HIDL
+# interface libraries under lib64/hw. hw_get_module() only searches hw/, so
+# make the interface libraries reachable from there too.
+for library in "$VENDOR_REAL"/lib64/hw/*.so; do
+    [ -f "$library" ] || continue
+    name=${library##*/}
+    ln -sf "$library" "/gpu/lib64/hw/$name" 2>/dev/null || true
 done

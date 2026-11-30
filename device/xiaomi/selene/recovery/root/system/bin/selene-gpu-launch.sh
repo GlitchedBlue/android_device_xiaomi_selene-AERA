@@ -3,16 +3,14 @@
 #
 # Stage selene's Mali graphics stack before AERA starts.
 #
-# This runs at `on post-fs` in init.recovery.mt6768.rc, before init
-# starts any service class. `exec` makes init wait for it.
-#
-# selene uses dynamic partitions: vendor/system are inside `super`.
-# The Mali driver at /vendor/lib64/egl/libGLES_mali.so needs libraries
-# from BOTH /vendor and /system (libui.so, libnativewindow.so, etc.).
-# We bind-mount the real partitions so the driver finds all its deps.
+# This runs at `on post-fs` in init.recovery.mt6768.rc, after init has
+# bind-mounted /vendor -> /gpu/stock-vendor and /system_root -> /gpu/stock-system.
+# The bind mounts are created by init's mount command so they survive recovery restarts.
 #
 # The blob store on `rescue` holds gralloc.mt6768.so (gralloc1 shim)
 # which is NOT on the stock vendor. Everything else comes from stock.
+#
+# This script verifies the bind mounts and then runs the library stager.
 
 export PATH=/system/bin:/sbin:/vendor/bin
 LOG=/tmp/aera-gpu-boot.log
@@ -20,30 +18,7 @@ LOG=/tmp/aera-gpu-boot.log
 
 log() { echo "$*" >> "$LOG"; }
 
-mkdir -p /gpu /gpu-rescue /gpu/stock-vendor /gpu/stock-system
-
-# Mount the blob store (for gralloc1 shim)
-if ! grep -qs " /gpu-rescue " /proc/mounts; then
-    mount -o ro /dev/block/by-name/rescue /gpu-rescue 2>/dev/null &&
-        log "mounted rescue -> /gpu-rescue" ||
-        log "could not mount rescue"
-fi
-
-# Bind-mount real vendor (dm-6) and system (dm-4) so Mali driver finds deps
-# These are the logical partitions mapped by init before on post-fs runs
-if ! grep -qs " /gpu/stock-vendor " /proc/mounts; then
-    mount --bind /vendor /gpu/stock-vendor 2>/dev/null &&
-        log "bound /vendor -> /gpu/stock-vendor" ||
-        log "could not bind /vendor"
-fi
-
-if ! grep -qs " /gpu/stock-system " /proc/mounts; then
-    mount --bind /system_root /gpu/stock-system 2>/dev/null &&
-        log "bound /system_root -> /gpu/stock-system" ||
-        log "could not bind /system_root"
-fi
-
-# Verify the three critical blobs exist
+# Verify bind mounts exist (created by init)
 for f in \
     "/vendor/lib64/egl/libGLES_mali.so" \
     "/vendor/lib64/hw/hwcomposer.mt6768.so" \

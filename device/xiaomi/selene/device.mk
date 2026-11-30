@@ -101,6 +101,11 @@ PRODUCT_PACKAGES += libaera_boot_trim
 # gralloc.mt6768.so and it is staged into the blob store like the other stock
 # vendor libraries. PRODUCT_PACKAGES keeps it building with the image so the
 # two never drift.
+#
+# The vendor paths below resolve because selene-gpu-setup.sh bind-mounts the
+# real vendor partition (dm-6) over the ramdisk's empty /vendor directory at
+# `on post-fs`. The ramdisk's /vendor is a stub; the real libraries only
+# exist on the mapped logical partition.
 PRODUCT_PACKAGES += libaera_gralloc1
 PRODUCT_DEFAULT_PROPERTY_OVERRIDES += \
     ro.aera.gpu.mali_driver=/vendor/lib64/egl/libGLES_mali.so \

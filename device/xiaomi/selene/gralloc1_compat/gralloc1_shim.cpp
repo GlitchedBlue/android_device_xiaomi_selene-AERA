@@ -279,8 +279,22 @@ __attribute__((constructor)) void ConfigureHeapTagging() {
 // ---------------------------------------------------------------------------
 // MediaTek / ARM mali_gralloc ABI
 // ---------------------------------------------------------------------------
+// Two ABIs exist in the wild:
+// 1. ARM reference: allocate(Descriptor*, void**) / free(void*)
+// 2. MediaTek native_handle:
+//      int mali_gralloc_buffer_allocate(const void* const* descrs,
+//                                       unsigned int count,
+//                                       void** handles,
+//                                       bool* needs_gpu_alloc)
+//      int mali_gralloc_buffer_free(const void* handle)
+//    where `descrs` is an ARRAY OF POINTERS to descriptors (one per buffer)
+//    and `handles` receives the allocated native handles. The bool* is an
+//    OUTPUT flag meaning "this allocation also needs GPU memory", NOT a
+//    success indicator. The return value is 0 on success.
 using AllocateFn = int (*)(Descriptor*, void**);
 using FreeFn = void (*)(void*);
+using AllocateFnV2 = int (*)(const void* const*, unsigned int, void**, bool*);
+using FreeFnV2 = int (*)(const void*);
 
 // The vendor impl sits next to this module in hw/, but the shim may be loaded
 // from the blob store, from /gpu/lib64/hw, or by an explicit path in the config
@@ -299,8 +313,11 @@ struct Allocator {
   void* library;
   AllocateFn allocate;
   FreeFn free_buffer;
+  AllocateFnV2 allocate_v2;
+  FreeFnV2 free_buffer_v2;
   int format_type;
   int layer_count;
+  bool use_v2;
 };
 
 Allocator g_allocator;
@@ -316,7 +333,19 @@ bool TryAllocate(const Descriptor& source, void** handle, uint32_t* stride,
   descriptor.Set32(kLayerCountOff, static_cast<uint32_t>(layer_count));
 
   void* result = nullptr;
-  int error = g_allocator.allocate(&descriptor, &result);
+  int error = 0;
+  if (g_allocator.use_v2) {
+    // descrs is an array of POINTERS to descriptors, one per buffer.
+    const void* descrs[1] = {&descriptor};
+    void* handles[1] = {nullptr};
+    bool needs_gpu_alloc = false;
+    error = g_allocator.allocate_v2(descrs, 1, handles, &needs_gpu_alloc);
+    result = handles[0];
+    Log("v2 allocate: error=%d handle=%p needs_gpu_alloc=%d",
+        error, result, needs_gpu_alloc ? 1 : 0);
+  } else {
+    error = g_allocator.allocate(&descriptor, &result);
+  }
   Log("allocate %s: format_type=%d layer_count=%d -> error=%d handle=%p "
       "size=%llu internal_format=%#llx stride=%d height=%d",
       reason, format_type, layer_count, error, result,
@@ -364,7 +393,7 @@ void* OpenImpl(const Config& config) {
 }
 
 bool EnsureAllocator() {
-  if (g_allocator_ready) return g_allocator.allocate != nullptr;
+  if (g_allocator_ready) return (g_allocator.allocate != nullptr) || (g_allocator.allocate_v2 != nullptr);
 
   Config config;
   ReadConfig(&config);
@@ -375,20 +404,41 @@ bool EnsureAllocator() {
     g_allocator_ready = true;
     return false;
   }
-  // Mangled names, so the lookup does not depend on demangling support.
+  // Try ARM reference ABI first.
   g_allocator.allocate = reinterpret_cast<AllocateFn>(dlsym(g_allocator.library,
       "_Z28mali_gralloc_buffer_allocateP19buffer_descriptor_tPP16private_handle_t"));
   g_allocator.free_buffer = reinterpret_cast<FreeFn>(dlsym(g_allocator.library,
       "_Z24mali_gralloc_buffer_freeP16private_handle_t"));
-  if (g_allocator.allocate == nullptr || g_allocator.free_buffer == nullptr) {
-    Log("mali_gralloc entry points missing from the allocator impl");
-    g_allocator.allocate = nullptr;
-    g_allocator.free_buffer = nullptr;
+  if (g_allocator.allocate != nullptr && g_allocator.free_buffer != nullptr) {
+    Log("using ARM mali_gralloc ABI");
+    g_allocator.use_v2 = false;
+    g_allocator.format_type = config.format_type;
+    g_allocator.layer_count = config.layer_count;
+    g_allocator_ready = true;
+    return true;
   }
+  // Try MediaTek native_handle ABI.
+  g_allocator.allocate_v2 = reinterpret_cast<AllocateFnV2>(dlsym(g_allocator.library,
+      "_Z28mali_gralloc_buffer_allocatePKmjPPK13native_handlePb"));
+  g_allocator.free_buffer_v2 = reinterpret_cast<FreeFnV2>(dlsym(g_allocator.library,
+      "_Z24mali_gralloc_buffer_freePK13native_handle"));
+  if (g_allocator.allocate_v2 != nullptr && g_allocator.free_buffer_v2 != nullptr) {
+    Log("using MediaTek native_handle mali_gralloc ABI");
+    g_allocator.use_v2 = true;
+    g_allocator.format_type = config.format_type;
+    g_allocator.layer_count = config.layer_count;
+    g_allocator_ready = true;
+    return true;
+  }
+  Log("mali_gralloc entry points missing from the allocator impl");
+  g_allocator.allocate = nullptr;
+  g_allocator.free_buffer = nullptr;
+  g_allocator.allocate_v2 = nullptr;
+  g_allocator.free_buffer_v2 = nullptr;
   g_allocator.format_type = config.format_type;
   g_allocator.layer_count = config.layer_count;
   g_allocator_ready = true;
-  return g_allocator.allocate != nullptr;
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -556,7 +606,11 @@ gralloc1_error_t Allocate(gralloc1_device_t*, uint32_t count,
     BufferSlot* buffer = ReserveBuffer();
     if (buffer == nullptr) {
       Log("out of buffer slots, freeing %p", handle);
-      g_allocator.free_buffer(handle);
+      if (g_allocator.use_v2) {
+        g_allocator.free_buffer_v2(static_cast<const void*>(handle));
+      } else {
+        g_allocator.free_buffer(handle);
+      }
       return GRALLOC1_ERROR_NO_RESOURCES;
     }
     buffer->used = true;
@@ -585,7 +639,12 @@ void Release(gralloc1_device_t*, buffer_handle_t handle) {
   }
   if (!EnsureAllocator()) return;
   Log("freeing %p", const_cast<void*>(static_cast<const void*>(handle)));
-  g_allocator.free_buffer(const_cast<void*>(static_cast<const void*>(handle)));
+  if (g_allocator.use_v2) {
+    // V2 free takes the native_handle pointer directly.
+    g_allocator.free_buffer_v2(static_cast<const void*>(handle));
+  } else {
+    g_allocator.free_buffer(const_cast<void*>(static_cast<const void*>(handle)));
+  }
 }
 
 gralloc1_function_pointer_t GetFunction(gralloc1_device_t*, int32_t descriptor) {
