@@ -1653,3 +1653,56 @@ ccache hits (99.99%)**, because both images so far were built from
 byte-identical *unpatched* sources. Once the patches actually apply, only the
 touched files miss, so the compile phase should be minutes and soong analysis
 (~25 min) dominates.
+
+## 2026-12-03: GPU props published at post-fs, system deps completed (db2d1d7)
+
+The 16 Nov handoff left two gaps between a fully staged blob store and a live
+GPU:
+
+1. `ro.aera.gpu.*` lived only in `PRODUCT_DEFAULT_PROPERTY_OVERRIDES`.
+   recovery init does not always read `/system/etc/prop.default`, and the Mali
+   backend reads these properties before it opens the driver. Without them it
+   silently stays in software rendering even though every file was staged.
+   `selene-gpu-setup.sh` now publishes the same values with
+   `resetprop`/`setprop` right after staging, so the backend gets a
+   configuration whether or not prop.default loaded. The values keep the blob
+   store (`/gpu-rescue/aera-gpu/...`) as the stable path and `/vendor` for the
+   bind-mounted stock vendor.
+2. The blob store does not contain the Android system libraries the vendor EGL
+   driver needs (`libui.so`, `libnativewindow.so`, `libgui.so`). The probe only
+   worked because `/system/lib64` (AERA's Android 16) was in its
+   `LD_LIBRARY_PATH`. `selene-gpu-libraries.sh` now stages the vndk-33 and
+   vndk-32 snapshots from both the stock partitions and the blob store, then
+   fills only the still-missing names from the recovery ramdisk's
+   `/system/lib64`. Stock A12 wins wherever it is reachable. The script logs
+   `system dep present/missing` for each critical name.
+
+The staged runtime-prop experiment from the previous session (it dropped the
+`libaera_gralloc1` package and pointed gralloc at stock
+`gralloc.mt6768.so`) is kept in `git stash` (`stash@{0}`); it was internally
+inconsistent and is superseded by `db2d1d7`.
+
+Local boot image for immediate flashing, produced by
+`tools/rebuild-boot.py` from the 46524424147 `boot.img` with only the two
+scripts replaced:
+
+- image: `/tmp/aera-selene-gpu-db2d1d7.img`
+- size: 67108864 bytes
+- md5: `edda69e6d69d8c49d749788cc124f20d`
+- verified inside the ramdisk: `set_gpu_prop` and the `mmcblk0p50` rescue
+  fallback in setup.sh, `vndk-33`/`last resort` in libraries.sh, and
+  init.recovery.mt6768.rc still execs setup.sh.
+
+CI run `47131085489` (push) builds this commit; the duplicate dispatch
+`47131097480` was cancelled.
+
+After flashing, read the boot log before judging the 3D stack:
+
+```sh
+grep -E 'GPU stack|system dep|mounted|bound' /tmp/aera-gpu-boot.log
+getprop ro.aera.gpu.mali_driver
+```
+
+A GPU success still looks like: `/dev/mali0` opens, `libGLES_mali.so` maps,
+`malitl_*` fence fds appear, compositing runs at 12-24 fps, and there is no
+`GPU display setup failed; restarting LVGL in software mode`.
