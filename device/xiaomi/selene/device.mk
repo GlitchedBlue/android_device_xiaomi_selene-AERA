@@ -108,10 +108,10 @@ PRODUCT_PACKAGES += libaera_boot_trim
 # exist on the mapped logical partition.
 PRODUCT_PACKAGES += libaera_gralloc1
 PRODUCT_DEFAULT_PROPERTY_OVERRIDES += \
-    ro.aera.gpu.mali_driver=/vendor/lib64/egl/libGLES_mali.so \
-    ro.aera.gpu.mali_libraries=/gpu/lib64:/vendor/lib64:/system/lib64 \
+    ro.aera.gpu.mali_driver=/gpu/stock-vendor/lib64/egl/libGLES_mali.so \
+    ro.aera.gpu.mali_libraries=/gpu/lib64:/gpu/stock-system/system/lib64:/gpu/stock-system/system/lib64/vndk-33:/gpu/stock-system/system/lib64/vndk-sp-33:/gpu/stock-system/system/lib64/vndk-32:/gpu/stock-system/system/lib64/vndk-sp-32:/vendor/lib64:/vendor/lib64/hw:/vendor/lib64/egl:/vendor/lib64/mt6768:/system/lib64 \
     ro.aera.gpu.gralloc=/gpu/lib64/hw/gralloc.mt6768.so \
-    ro.aera.gpu.hwcomposer=/vendor/lib64/hw/hwcomposer.mt6768.so \
+    ro.aera.gpu.hwcomposer=/gpu/stock-vendor/lib64/hw/hwcomposer.mt6768.so \
     ro.aera.gpu.mali_permitted_paths=/gpu:/gpu-rescue:/vendor:/system \
     ro.aera.gpu.hwc_acquire_fence_ownership=composer
 

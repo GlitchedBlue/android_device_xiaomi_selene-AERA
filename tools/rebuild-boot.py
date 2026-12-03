@@ -158,37 +158,42 @@ def main():
             entries.append(entry)
             print(f"Added {name} -> {len(entry['data'])} bytes")
     
-    # Patch prop.default GPU properties
+    # Patch prop.default GPU properties. Keep every other line: prop.default
+    # also carries ro.build.selinux and the product identity, and the previous
+    # block-splicing version deleted everything after the GPU block (12,679 ->
+    # 8,656 bytes). Only the gralloc path needs to change here; the setup
+    # script publishes the rest at runtime.
     if args.prop_default:
+        # Read the values from device.mk so the local image cannot drift from
+        # the committed configuration.
+        wanted = {}
+        device_mk = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 "..", "device", "xiaomi", "selene", "device.mk")
+        try:
+            with open(device_mk, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line.startswith("ro.aera.gpu.") and "=" in line:
+                        key, _, value = line.partition("=")
+                        wanted[key] = value.rstrip("\\").strip()
+        except OSError as exc:
+            print(f"prop.default: cannot read device.mk ({exc}); skipping")
         for e in entries:
-            if e["name"] == "prop.default":
-                content = e["data"].decode("utf-8", "replace")
-                # Replace GPU properties
-                lines = content.split('\n')
-                new_lines = []
-                i = 0
-                while i < len(lines):
-                    if lines[i].strip() == "# from variable PRODUCT_DEFAULT_PROPERTY_OVERRIDES":
-                        new_lines.append(lines[i])
-                        i += 1
-                        if i < len(lines) and lines[i].startswith("####################################"):
-                            new_lines.append(lines[i])
-                            i += 1
-                        new_gpu = """ro.aera.gpu.mali_driver=/vendor/lib64/egl/libGLES_mali.so
-ro.aera.gpu.mali_libraries=/gpu/lib64:/vendor/lib64:/system/lib64
-ro.aera.gpu.gralloc=/gpu/lib64/hw/gralloc.mt6768.so
-ro.aera.gpu.hwcomposer=/vendor/lib64/hw/hwcomposer.mt6768.so
-ro.aera.gpu.mali_permitted_paths=/gpu:/gpu-rescue:/vendor:/system
-ro.aera.gpu.hwc_acquire_fence_ownership=composer"""
-                        new_lines.append(new_gpu)
-                        while i < len(lines) and not (lines[i].startswith("####################################") and "from variable" in lines[i] and "PRODUCT_DEFAULT_PROPERTY_OVERRIDES" not in lines[i]):
-                            i += 1
-                        continue
-                    new_lines.append(lines[i])
-                    i += 1
-                e["data"] = '\n'.join(new_lines).encode('utf-8')
-                print(f"Patched prop.default -> {len(e['data'])} bytes")
-                break
+            if e["name"] != "prop.default":
+                continue
+            lines = e["data"].decode("utf-8", "replace").split("\n")
+            seen = set()
+            for index, line in enumerate(lines):
+                key, sep, _ = line.partition("=")
+                if sep and key in wanted:
+                    lines[index] = f"{key}={wanted[key]}"
+                    seen.add(key)
+            missing = [key for key in wanted if key not in seen]
+            if missing:
+                print(f"prop.default: missing {missing}")
+            e["data"] = "\n".join(lines).encode("utf-8")
+            print(f"Patched prop.default -> {len(e['data'])} bytes")
+            break
     
     # Rebuild cpio
     new_raw = build_cpio(entries)
