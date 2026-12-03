@@ -1,0 +1,23 @@
+--- a/aeraui/core/mali_display.cpp	2026-12-03 19:58:23.555153205 +0100
++++ b/aeraui/core/mali_display.cpp	2026-12-03 19:58:23.610587233 +0100
+@@ -13,6 +13,7 @@
+ #include <hardware/hwcomposer2.h>
+ #include <nativebase/nativebase.h>
+ #include <poll.h>
++#include <stdlib.h>
+ #include <unistd.h>
+ 
+ #include <atomic>
+@@ -144,6 +145,12 @@
+ void* MaliDisplay::OpenDriver() {
+   auto& state = *impl_;
+   if (state.driver_library) return state.driver_library;
++  // AERA: the dynamic partitions, and therefore the stock driver, may not be
++  // mapped yet when the UI first opens the GPU. The init service usually wins
++  // this race; if it has not, run the stager synchronously so the property
++  // reads below and the namespace load see a complete stack.
++  if (access("/gpu/lib64/egl/libGLES_mali.so", R_OK) != 0)
++    (void)system("/system/bin/selene-gpu-setup.sh");
+   const auto driver = android::base::GetProperty("ro.aera.gpu.mali_driver", "");
+   const auto libraries = android::base::GetProperty("ro.aera.gpu.mali_libraries", "");
+   const auto gralloc = android::base::GetProperty("ro.aera.gpu.gralloc", "");

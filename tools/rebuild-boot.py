@@ -70,6 +70,9 @@ def main():
     ap.add_argument("--launch-sh", help="Path to new selene-gpu-launch.sh")
     ap.add_argument("--setup-sh", help="Path to new selene-gpu-setup.sh")
     ap.add_argument("--libs-sh", help="Path to new selene-gpu-libraries.sh")
+    ap.add_argument("--add-file", action="append", default=[],
+                    metavar="RAMDISK_PATH=HOST_PATH",
+                    help="Add or replace an arbitrary ramdisk file (repeatable)")
     ap.add_argument("--prop-default", action="store_true", help="Also patch GPU properties in prop.default")
     args = ap.parse_args()
 
@@ -102,11 +105,24 @@ def main():
         with open(args.libs_sh, "rb") as f:
             replacements["system/bin/selene-gpu-libraries.sh"] = f.read()
 
+    # Arbitrary extra files, e.g. the recovery-ramdisk copy of the gralloc1
+    # shim (system/lib64/libaera_gralloc1.so). RAMDISK_PATH=HOST_PATH.
+    extra_files = {}
+    for spec in args.add_file:
+        name, sep, host = spec.partition("=")
+        if not sep or not name or not host:
+            raise SystemExit(f"--add-file wants RAMDISK_PATH=HOST_PATH, got {spec!r}")
+        with open(host, "rb") as f:
+            extra_files[name] = f.read()
+
     # A file that is new to the ramdisk has to be added, not just replaced.
     new_entries = {}
     if args.setup_sh and "system/bin/selene-gpu-setup.sh" not in replacements:
         pass
     existing_names = {e["name"] for e in entries}
+    for name, body in extra_files.items():
+        if name in existing_names:
+            replacements[name] = body
     for path, name in (
         (args.setup_sh, "system/bin/selene-gpu-setup.sh"),
         (args.launch_sh, "system/bin/selene-gpu-launch.sh"),
@@ -120,7 +136,13 @@ def main():
                                      mtime=0, filesize=len(body), dmaj=0, dmin=0,
                                      rmaj=0, rmin=0, name=name, data=body,
                                      hdr_pos=0)
-    
+    for name, body in extra_files.items():
+        if name in existing_names:
+            continue
+        new_entries[name] = dict(ino=0, mode=0o100644, uid=0, gid=0, nlink=1,
+                                 mtime=0, filesize=len(body), dmaj=0, dmin=0,
+                                 rmaj=0, rmin=0, name=name, data=body, hdr_pos=0)
+
     for e in entries:
         if e["name"] in replacements:
             e["data"] = replacements[e["name"]]
@@ -154,7 +176,7 @@ def main():
                             i += 1
                         new_gpu = """ro.aera.gpu.mali_driver=/vendor/lib64/egl/libGLES_mali.so
 ro.aera.gpu.mali_libraries=/gpu/lib64:/vendor/lib64:/system/lib64
-ro.aera.gpu.gralloc=/gpu-rescue/aera-gpu/vendor/lib64/hw/gralloc.mt6768.so
+ro.aera.gpu.gralloc=/gpu/lib64/hw/gralloc.mt6768.so
 ro.aera.gpu.hwcomposer=/vendor/lib64/hw/hwcomposer.mt6768.so
 ro.aera.gpu.mali_permitted_paths=/gpu:/gpu-rescue:/vendor:/system
 ro.aera.gpu.hwc_acquire_fence_ownership=composer"""

@@ -1706,3 +1706,99 @@ getprop ro.aera.gpu.mali_driver
 A GPU success still looks like: `/dev/mali0` opens, `libGLES_mali.so` maps,
 `malitl_*` fence fds appear, compositing runs at 12-24 fps, and there is no
 `GPU display setup failed; restarting LVGL in software mode`.
+
+## 2026-12-03 (later): dynamic partitions resolved by name; adb lost after a service restart
+
+Status: **paused with the phone still in recovery but not enumerating on USB.**
+`stop recovery; start recovery` (run to retest the GPU props without flashing)
+tore down the USB/adbd gadget that the recovery process hosts; `start recovery`
+did not bring it back. `lsusb` shows no MediaTek/Google device, so this is the
+gadget, not adb authorization. No partition was written and no flash was made;
+boot/userdata are untouched. Recover with a cable replug, or hold Power ~10 s
+and boot recovery with Power + Volume Up. Do **not** use `stop recovery` again.
+
+### What the device proved before adb disappeared
+
+- The dynamic-partition minors are assigned per boot. This boot:
+  `dm-0=system_a`, `dm-1=product_a`, `dm-2=system_ext_a`, `dm-3=vendor_a`,
+  `dm-4=prism_a`, `dm-5=optics_a`, `dm-6=mi_ext_a`, `dm-7=userdata`.
+  The old script's `dm-4`/`dm-6` were therefore prism/mi_ext: `/gpu/stock-vendor`
+  never contained a vendor tree, and `mount` "succeeded" on the wrong partition.
+- The dm devices are created ~23 s into boot (`dm-3` at 18:49:44, `dm-0` at
+  18:49:46, uptime ~23 s). The staging script ran as a blocking `exec` at
+  `on post-fs`, well before that, so it always found nothing.
+- Manual proof: mount `dm-3` at `/gpu/stock-vendor` and `dm-0` at
+  `/gpu/stock-system`, run `selene-gpu-libraries.sh`, then copy the shim:
+  `/gpu/lib64` reached **1749** entries; `libui.so`, `libnativewindow.so`,
+  `libgui.so`, `libutils.so`, `libbase.so` all resolve into the stock system;
+  driver `/vendor/lib64/egl/libGLES_mali.so` is 39,386,416 bytes and
+  `hwcomposer.mt6768.so` 1,032,864 bytes. The shim is 23,440 bytes.
+- The blob store on `rescue` is currently empty (`lost+found` only), so the
+  boot path must not depend on it. The gralloc1 shim now ships in the ramdisk.
+
+### Changes in this working tree (committed locally, not pushed)
+
+1. `recovery/root/system/bin/selene-gpu-setup.sh` rewritten:
+   - resolves partitions by `/sys/block/dm-*/dm/name` (`vendor_a`, `system_a`,
+     `product_a`), never by minor, and waits up to 90 s for them;
+   - mounts them read-only, repairs only `by-name/system|vendor|product`,
+     never creates dm nodes;
+   - copies the ramdisk shim to `/gpu/lib64/hw/gralloc.mt6768.so` (blob-store
+     copy still wins when present), runs the library stager, binds the real
+     vendor over `/vendor`, publishes `ro.aera.gpu.*` via `resetprop`.
+2. `init.recovery.mt6768.rc`: the post-fs `exec` is replaced by a `oneshot`
+   service `selene-gpu` (seclabel `u:r:recovery:s0`) started with
+   `start selene-gpu` at the end of `on post-fs`. It polls in parallel with
+   the recovery app instead of blocking init too early.
+3. `gralloc1_compat/Android.bp`: `recovery_available: true`, so the shim is
+   installed as `/system/lib64/libaera_gralloc1.so` in the recovery ramdisk
+   (like `libext2fs.so`/`libfec.so`). `device.mk` now points
+   `ro.aera.gpu.gralloc` at `/gpu/lib64/hw/gralloc.mt6768.so`.
+4. `patches/bootable/recovery/0005-mali-stage-late.patch`: in
+   `MaliDisplay::OpenDriver()`, if `/gpu/lib64/egl/libGLES_mali.so` is not
+   there yet, call `/system/bin/selene-gpu-setup.sh` synchronously before
+   reading `ro.aera.gpu.*`. This removes the remaining ordering race.
+5. `tools/rebuild-boot.py`: new `--add-file RAMDISK_PATH=HOST_PATH` so a local
+   test image can carry the shim, and the prop-default patch now writes the
+   `/gpu/lib64/hw` gralloc path.
+
+### Next steps (when the device is back)
+
+1. Confirm `adb devices` and `getprop init.svc.recovery` -> `running`.
+2. Build the local image (no 2 h CI needed) from the known-good CI image:
+
+```sh
+python3 tools/rebuild-boot.py \
+  --input /tmp/aera-selene-gpu-47142374596.img \
+  --output /tmp/aera-selene-gpu-late.img \
+  --init-rc device/xiaomi/selene/recovery/root/init.recovery.mt6768.rc \
+  --setup-sh device/xiaomi/selene/recovery/root/system/bin/selene-gpu-setup.sh \
+  --libs-sh device/xiaomi/selene/recovery/root/system/bin/selene-gpu-libraries.sh \
+  --add-file system/lib64/libaera_gralloc1.so=/tmp/gralloc.mt6768.so \
+  --prop-default
+```
+
+   `/tmp/gralloc.mt6768.so` is the 23,440-byte release asset (md5
+   `28bc156cf49b366233ba417b176b4ba0`). Verify size is exactly 67,108,864 and
+   that the ramdisk lists the new service and the shim before flashing.
+3. `fastboot flash boot_a <image>` (boot_a is `mmcblk0p27`), reboot recovery,
+   then read `/tmp/aera-gpu-boot.log`; expect `partitions:` with dm-3/dm-0,
+   `GPU stack ready`, and no `missing: /gpu/lib64/libui.so`.
+4. If the backend still falls back, check `logcat -d | grep AeraGpu` and
+   `/tmp/gralloc1.log`; the shim logs the allocator it opens.
+5. Only then commit/push the patch and let CI (`aera-16.0`) rebuild; the
+   `recovery_available` install must be checked in the CI ramdisk (it should
+   show `system/lib64/libaera_gralloc1.so`).
+
+### Risks / open items
+
+- `recovery_available` install path is unverified in this tree. If the CI
+  ramdisk lacks `system/lib64/libaera_gralloc1.so`, the local `--add-file` path
+  still works, but the committed design needs `LOCAL_MODULE_PATH`/copy fix.
+- `0005` blocks the UI for up to 90 s if partitions never map. If that shows
+  up, shorten the wait or turn the poll into a property-triggered start.
+- `exec` -> service changes pid/start order; check `dmesg | grep selene-gpu`
+  for an exec failure under the recovery seclabel.
+- CI run `47142374596` (commit `18fe870`) is the last green build; it does not
+  contain any of these changes.
+

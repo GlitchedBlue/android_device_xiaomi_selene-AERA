@@ -11,8 +11,10 @@
 // store as well. The shim therefore writes its diagnostics to /tmp/gralloc1.log
 // instead of using liblog.
 //
-// The file is published as gralloc.mt6768.so and loaded from the blob store
-// via ro.aera.gpu.gralloc, so it is not installed into the recovery ramdisk.
+// The file is installed into the recovery ramdisk as
+// /system/lib64/libaera_gralloc1.so (recovery_available) and copied by
+// /system/bin/selene-gpu-setup.sh to /gpu/lib64/hw/gralloc.mt6768.so. The
+// blob store can still override it without rebuilding boot.
 
 cc_library_shared {
     name: "libaera_gralloc1",
@@ -23,6 +25,10 @@ cc_library_shared {
     // run 43936328986 found the 32-bit one first and correctly failed its
     // "must be AArch64" assertion -- a 32-bit shim can never be loaded there.
     compile_multilib: "64",
+
+    // Recovery is 64-bit only; this also installs the module into the recovery
+    // ramdisk instead of the (absent) system image.
+    recovery_available: true,
 
     // HAL_MODULE_INFO_SYM and the gralloc1 entry points must be exported.
     cflags: [
