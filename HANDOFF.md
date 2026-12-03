@@ -1802,3 +1802,63 @@ python3 tools/rebuild-boot.py \
 - CI run `47142374596` (commit `18fe870`) is the last green build; it does not
   contain any of these changes.
 
+## 2026-12-03 (later, 2): the import failure was the fd choice, and CI never packed the shim
+
+Status: **first EGL import still failed on a real transition handle, and the
+shipped ramdisk never contained the gralloc1 shim.** Both causes are identified
+and fixed in this tree; the next CI build is the first one that can boot with a
+working GPU path.
+
+### What run `47183927035` (commit `6c631f8`) proved
+
+- The patches apply and the binary carries all markers (workflow assertions now
+  cover 0001-0006), but the booted image still logged:
+  `AeraGpu : dma-buf import 0 failed: 0x300c (fd 35, stride 1088), retrying`
+  and then the same failure for the retry, so the backend stayed on software
+  rendering. Patch 0006 retried the *same descriptor*, which disproved the
+  "first import after EGL startup is flaky" theory.
+- `0x300c` is `EGL_BAD_PARAMETER`. The on-device probe succeeded only when it
+  imported the descriptor its own vendored handle exposed; the boot path
+  assumed `private_handle_t::data[1]` is always the dma-buf. MediaTek handle
+  layout is not stable across allocation paths: the probe saw `[0]` =
+  `anon_inode:gralloc_extra`, `[1]` = `/dmabuf:Gralloc`, but the transition
+  handle is ordered differently, so `data[1]` was a non-dma-buf descriptor
+  (hence BAD_PARAMETER).
+- The CI ramdisk did not contain `system/lib64/libaera_gralloc1.so` at all.
+  `recovery_available: true` builds the module but the dedicated recovery boot
+  image does not consume the system image, so the shim never landed in the
+  ramdisk. The manual shim injection (`tools/rebuild-boot.py --add-file`)
+  proved the setup then reports `GPU stack ready`; the import still failed,
+  which is what isolated the fd bug.
+
+### Changes in this tree
+
+1. `patches/.../0006-mali-sweep-handle-descriptors.patch` (replaces the retry
+   patch): `MaliDisplay` now exposes `BufferFds()` returning every descriptor
+   in the handle, and `gpu_renderer.cpp` walks them, logs
+   `/proc/self/fd/<n> -> <target>` for each, and keeps the first
+   `eglCreateImageKHR` that succeeds. Only if every descriptor is rejected
+   does the backend tear down. `DescribeBuffer()` is now stride-only.
+2. `.github/workflows/build-aera.yml`: new step `Pack the gralloc1 shim into
+   the boot ramdisk` runs after Build and before Collect images, injects
+   `system/lib64/libaera_gralloc1.so` with `tools/rebuild-boot.py --add-file`,
+   asserts the tool printed `Added system/lib64/libaera_gralloc1.so`, and
+   copies the patched image over `AERA-R*-Unofficial-selene.img` so the
+   release image and the flashable `boot.img` stay byte-identical. A failed
+   injection fails the job instead of shipping a soft-rendering image.
+3. The marker assertions now check `fd\[%d\]=%d` + `BufferFds` (patch 0006)
+   instead of the removed `dma-buf import %u failed` retry string.
+
+### Verification plan
+
+- Flash Q3. After boot, `getprop | grep aera.gpu` and
+  `/tmp/aera-gpu-boot.log` must show the shim copied into `/gpu/lib64/hw`.
+- `logcat -s AeraGpu` must show `scanout buffer 0 fd[0]=... -> <target>` for
+  every descriptor and at least one successful import (no
+  `rejected all N descriptors`).
+- The recovery UI must render on the Mali GPU (`Mali HWC2 GPU ready`, no
+  software fallback).
+
+Download only the `boot.img` entry (67,108,864 B) from the artifact zip; the
+full artifact is ~198 MB and the user is on limited data.
+

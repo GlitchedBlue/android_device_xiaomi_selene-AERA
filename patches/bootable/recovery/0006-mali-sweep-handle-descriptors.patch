@@ -1,0 +1,159 @@
+diff --git a/aeraui/core/gpu_renderer.cpp b/aeraui/core/gpu_renderer.cpp
+index 27d28bf..1d6505d 100644
+--- a/aeraui/core/gpu_renderer.cpp
++++ b/aeraui/core/gpu_renderer.cpp
+@@ -13,6 +13,7 @@
+ #include <dlfcn.h>
+ #include <unistd.h>
+ 
++#include <cstdio>
+ #include <cstring>
+ 
+ #include "drivers/opengles/glad/include/glad/egl.h"
+@@ -280,35 +281,63 @@ bool GpuRenderer::Initialize(int32_t width, int32_t height) {
+     }
+     buffer_count_ = mali_display_->BufferCount();
+     for (unsigned i = 0; i < buffer_count_; ++i) {
+-      int dma_buf_fd = -1;
++      constexpr int kMaxFds = 8;
++      int fds[kMaxFds] = {};
++      const int fd_count = mali_display_->BufferFds(i, fds, kMaxFds);
+       unsigned stride = 0;
+-      if (!mali_display_->DescribeBuffer(i, &dma_buf_fd, &stride)) {
++      if (fd_count <= 0 || !mali_display_->DescribeBuffer(i, &stride)) {
+         __android_log_print(ANDROID_LOG_WARN, kLogTag,
+-                            "scanout buffer %u has no dma-buf", i);
++                            "scanout buffer %u has no descriptors (count %d)", i,
++                            fd_count);
+         Shutdown();
+         return false;
+       }
++      // MediaTek's private_handle_t carries several descriptors and their order
++      // is not stable across allocation paths: the standalone probe allocated a
++      // handle whose dma-buf was data[1] behind an "anon_inode:gralloc_extra"
++      // entry, while the boot path hands the same layout back with the dma-buf
++      // at another index. Handing EGL data[1] blindly is what makes the only
++      // import attempt fail with EGL_BAD_PARAMETER (0x300c), so walk the whole
++      // array and keep the first descriptor the driver accepts.
++      //
+       // Hand Mali the format and pitch instead of a gralloc handle, so it never
+       // asks IMapper for them. kDrmFormatAbgr8888 is the V4L2-style "AB24"
+       // spelling: Mali keys its format table on those names ('ABGR' is rejected
+       // with EGL_BAD_MATCH), and ABGR8888 is A,B,G,R in a little-endian word,
+       // i.e. R,G,B,A in ascending addresses - the layout
+       // HAL_PIXEL_FORMAT_RGBA_8888 gives the composer.
+-      const EGLint attributes[] = {
+-          EGL_WIDTH, static_cast<EGLint>(width_),
+-          EGL_HEIGHT, static_cast<EGLint>(height_),
+-          kEglLinuxDrmFourcc, static_cast<EGLint>(kDrmFormatAbgr8888),
+-          kEglDmaBufPlane0Fd, dma_buf_fd,
+-          kEglDmaBufPlane0Offset, 0,
+-          kEglDmaBufPlane0Pitch, static_cast<EGLint>(stride * 4),
+-          EGL_NONE,
+-      };
+-      egl_images_[i] = eglCreateImageKHR(
+-          display, EGL_NO_CONTEXT, kEglLinuxDmaBuf, nullptr, attributes);
++      egl_images_[i] = EGL_NO_IMAGE_KHR;
++      for (int k = 0; k < fd_count && egl_images_[i] == EGL_NO_IMAGE_KHR; ++k) {
++        const int dma_buf_fd = fds[k];
++        if (dma_buf_fd < 0) continue;
++        char proc_path[32];
++        char target[128] = {};
++        snprintf(proc_path, sizeof(proc_path), "/proc/self/fd/%d", dma_buf_fd);
++        const ssize_t linked = readlink(proc_path, target, sizeof(target) - 1);
++        __android_log_print(ANDROID_LOG_INFO, kLogTag,
++                            "scanout buffer %u fd[%d]=%d -> %s (stride %u)", i,
++                            k, dma_buf_fd,
++                            linked > 0 ? target : "(unreadable)", stride);
++        const EGLint attributes[] = {
++            EGL_WIDTH, static_cast<EGLint>(width_),
++            EGL_HEIGHT, static_cast<EGLint>(height_),
++            kEglLinuxDrmFourcc, static_cast<EGLint>(kDrmFormatAbgr8888),
++            kEglDmaBufPlane0Fd, dma_buf_fd,
++            kEglDmaBufPlane0Offset, 0,
++            kEglDmaBufPlane0Pitch, static_cast<EGLint>(stride * 4),
++            EGL_NONE,
++        };
++        egl_images_[i] = eglCreateImageKHR(
++            display, EGL_NO_CONTEXT, kEglLinuxDmaBuf, nullptr, attributes);
++        if (egl_images_[i] == EGL_NO_IMAGE_KHR)
++          __android_log_print(ANDROID_LOG_WARN, kLogTag,
++                              "dma-buf import %u fd[%d] failed: %#x (fd %d, stride %u)",
++                              i, k, eglGetError(), dma_buf_fd, stride);
++      }
+       if (egl_images_[i] == EGL_NO_IMAGE_KHR) {
+         __android_log_print(ANDROID_LOG_WARN, kLogTag,
+-                            "dma-buf import %u failed: %#x (fd %d, stride %u)", i,
+-                            eglGetError(), dma_buf_fd, stride);
++                            "dma-buf import %u rejected all %d descriptors", i,
++                            fd_count);
+         Shutdown();
+         return false;
+       }
+diff --git a/aeraui/core/mali_display.cpp b/aeraui/core/mali_display.cpp
+index 8ecdc7c..b1e34c3 100644
+--- a/aeraui/core/mali_display.cpp
++++ b/aeraui/core/mali_display.cpp
+@@ -342,19 +342,36 @@ void* MaliDisplay::Buffer(unsigned index) {
+   return impl_->ready && index < impl_->buffer_count ? &impl_->native[index] : nullptr;
+ }
+ 
+-bool MaliDisplay::DescribeBuffer(unsigned index, int* fd, unsigned* stride) const {
++bool MaliDisplay::DescribeBuffer(unsigned index, unsigned* stride) const {
+   const auto& state = *impl_;
+   if (!state.ready || index >= state.buffer_count || state.buffers[index] == nullptr)
+     return false;
+-  // MediaTek's handle carries the gralloc_extra metadata descriptor first and
+-  // the dma-buf second; on selene they read back as "anon_inode:gralloc_extra"
+-  // and "/dmabuf:Gralloc". Only the second one can be imported by EGL.
+-  if (state.buffers[index]->numFds < 2) return false;
+-  if (fd != nullptr) *fd = state.buffers[index]->data[1];
+   if (stride != nullptr) *stride = static_cast<unsigned>(state.native[index].stride);
+   return true;
+ }
+ 
++int MaliDisplay::BufferFds(unsigned index, int* fds, int capacity) const {
++  const auto& state = *impl_;
++  if (!state.ready || index >= state.buffer_count || state.buffers[index] == nullptr ||
++      fds == nullptr || capacity <= 0) {
++    return 0;
++  }
++  // MediaTek's private_handle_t carries several descriptors and their order is
++  // not stable across allocation paths: the probe saw gralloc_extra at [0] and
++  // the dma-buf at [1], while the boot path hands the same layout over with the
++  // dma-buf elsewhere. Picking an index blindly is what makes EGL answer
++  // EGL_BAD_PARAMETER, so hand every descriptor back and let the caller try.
++  __android_log_print(ANDROID_LOG_INFO, kLogTag,
++                      "buffer %u handle: numFds=%d numInts=%d stride=%u", index,
++                      state.buffers[index]->numFds,
++                      state.buffers[index]->numInts,
++                      static_cast<unsigned>(state.native[index].stride));
++  int count = state.buffers[index]->numFds;
++  if (count > capacity) count = capacity;
++  for (int k = 0; k < count; ++k) fds[k] = state.buffers[index]->data[k];
++  return count;
++}
++
+ unsigned MaliDisplay::BufferCount() const { return impl_->buffer_count; }
+ 
+ bool MaliDisplay::Wait(unsigned index) {
+diff --git a/aeraui/core/mali_display.hpp b/aeraui/core/mali_display.hpp
+index 8c129eb..3dc87b0 100644
+--- a/aeraui/core/mali_display.hpp
++++ b/aeraui/core/mali_display.hpp
+@@ -20,9 +20,12 @@ class MaliDisplay final {
+   bool Initialize(int width, int height);
+   unsigned BufferCount() const;
+   void* Buffer(unsigned index);
+-  // dma-buf descriptor and pixel stride of a scanout buffer, for
+-  // EGL_EXT_image_dma_buf_import.
+-  bool DescribeBuffer(unsigned index, int* fd, unsigned* stride) const;
++  // Pixel stride of a scanout buffer, for EGL_EXT_image_dma_buf_import.
++  bool DescribeBuffer(unsigned index, unsigned* stride) const;
++  // Descriptors carried by a scanout buffer's gralloc handle. MediaTek's
++  // handle is not in a fixed order across allocation paths, so the caller
++  // probes them instead of assuming which one is the dma-buf.
++  int BufferFds(unsigned index, int* fds, int capacity) const;
+   bool Wait(unsigned index);
+   // Takes ownership of acquire_fence, including on failure.
+   bool Present(unsigned index, int acquire_fence = -1);

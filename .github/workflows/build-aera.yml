@@ -600,9 +600,12 @@ jobs:
           grep -q 'DescribeBuffer' \
             bootable/recovery/aeraui/core/mali_display.cpp \
             || { echo "::error::patch 0003 is not in aeraui/core/mali_display.cpp"; fail=1; }
-          grep -q 'dma-buf import %u failed' \
+          grep -q 'fd\[%d\]=%d' \
             bootable/recovery/aeraui/core/gpu_renderer.cpp \
-            || { echo "::error::patch 0003 is not in aeraui/core/gpu_renderer.cpp"; fail=1; }
+            || { echo "::error::patch 0006 is not in aeraui/core/gpu_renderer.cpp"; fail=1; }
+          grep -q 'BufferFds' \
+            bootable/recovery/aeraui/core/mali_display.cpp \
+            || { echo "::error::patch 0006 is not in aeraui/core/mali_display.cpp"; fail=1; }
           if grep -q 'if (composer_library) dlclose(composer_library);' \
                bootable/recovery/aeraui/core/mali_display.cpp; then
             echo "::error::patch 0001 is not in aeraui/core/mali_display.cpp"
@@ -1206,6 +1209,52 @@ jobs:
           except Exception as e:
               print("stop comment failed:", e)
           PY
+
+      # ---------------------------------------------------------------------
+      # The gralloc1 shim has to be *inside* the boot ramdisk. PRODUCT_PACKAGES
+      # builds it into the system image, which the dedicated recovery boot image
+      # never consumes, so without this step the shipped ramdisk has no gralloc
+      # at all: selene-gpu-setup.sh reports
+      # "missing: /gpu/lib64/hw/gralloc.mt6768.so" and Mali stays on software
+      # rendering -- exactly what run 47183927035 shipped.
+      # ---------------------------------------------------------------------
+      - name: Pack the gralloc1 shim into the boot ramdisk
+        if: always()
+        run: |
+          cd "${WORKDIR}"
+          IMG="out/target/product/${DEVICE}/boot.img"
+          if [ ! -f "${IMG}" ]; then
+            echo "no boot.img to patch; the build did not reach the image step"
+            exit 0
+          fi
+          SHIM=$(find "out/target/product/${DEVICE}" -name libaera_gralloc1.so -print -quit 2>/dev/null)
+          if [ -z "${SHIM}" ]; then
+            SHIM=$(find out/soong/.intermediates -name libaera_gralloc1.so -print -quit 2>/dev/null)
+          fi
+          if [ -z "${SHIM}" ]; then
+            echo "::error::libaera_gralloc1.so was not produced, so the ramdisk would ship without gralloc"
+            exit 1
+          fi
+          echo "shim: ${SHIM} ($(stat -c %s "${SHIM}") bytes)"
+          PATCHED="$(dirname "${IMG}")/boot-selene.img"
+          OUT=$(python3 "${GITHUB_WORKSPACE}/src/tools/rebuild-boot.py" \
+            --input "${IMG}" --output "${PATCHED}" \
+            --add-file "system/lib64/libaera_gralloc1.so=${SHIM}" 2>&1)
+          echo "${OUT}"
+          if ! echo "${OUT}" | grep -q "Added system/lib64/libaera_gralloc1.so"; then
+            echo "::error::the gralloc1 shim was not injected into the boot ramdisk"
+            exit 1
+          fi
+          mv -f "${PATCHED}" "${IMG}"
+          # AERA-R*.img is a copy of boot.img produced by the build; keep the
+          # release image and the flashable boot.img byte-identical.
+          for f in "out/target/product/${DEVICE}/AERA-R"*-Unofficial-selene.img; do
+            if [ -f "$f" ]; then
+              cp -f "${IMG}" "$f"
+              echo "updated $f"
+            fi
+          done
+          stat -c '%n %s' "${IMG}"
 
       # ---------------------------------------------------------------------
       # Artifacts
