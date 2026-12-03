@@ -108,10 +108,11 @@ jobs:
           # 0002: vsync+refresh are registered before hotplug.
           check 'vsync/refresh registration' \
                 bootable/recovery/aeraui/core/mali_display.cpp
-          # 0003: dma-buf import, in both the renderer and the display.
-          check 'dma-buf import %u failed' \
+          # 0006: the renderer walks every descriptor in the handle and the
+          # display exposes them, instead of assuming data[1] is the dma-buf.
+          check 'fd\[%d\]=%d' \
                 bootable/recovery/aeraui/core/gpu_renderer.cpp
-          check 'DescribeBuffer' \
+          check 'BufferFds' \
                 bootable/recovery/aeraui/core/mali_display.cpp
           if [ "$fail" -ne 0 ]; then
             echo "::error::the patches applied but the markers are not in the tree"
