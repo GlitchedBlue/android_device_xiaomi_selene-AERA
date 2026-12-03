@@ -27,12 +27,18 @@ BLOB_SYSTEM=/gpu-rescue/aera-gpu/system
 # Stage from real vendor + system (where libui.so, libnativewindow.so, etc. live)
 for directory in \
     "$SYSTEM_REAL/system/lib64" \
+    "$SYSTEM_REAL/system/lib64/vndk-33" \
+    "$SYSTEM_REAL/system/lib64/vndk-sp-33" \
     "$SYSTEM_REAL/system/lib64/vndk-32" \
     "$SYSTEM_REAL/system/lib64/vndk-sp-32" \
     "$VENDOR_REAL/lib64" \
     "$VENDOR_REAL/lib64/mt6768" \
     "$VENDOR_REAL/lib64/hw" \
     "$BLOB_SYSTEM/lib64" \
+    "$BLOB_SYSTEM/lib64/vndk-33" \
+    "$BLOB_SYSTEM/lib64/vndk-sp-33" \
+    "$BLOB_SYSTEM/lib64/vndk-32" \
+    "$BLOB_SYSTEM/lib64/vndk-sp-32" \
     "$BLOB_SYSTEM/lib64/vndk-31" \
     "$BLOB_SYSTEM/lib64/vndk-sp-31" \
     "$BLOB_VENDOR/lib64"; do
@@ -43,6 +49,26 @@ for directory in \
         case "$name" in
             libc.so|libdl.so|libm.so) continue ;;
         esac
+        ln -sf "$library" "/gpu/lib64/$name" 2>/dev/null || true
+    done
+done
+
+# Last resort: the recovery ramdisk own Android 16 /system/lib64. The probe ran
+# with /system/lib64 after the stock paths and the driver resolved through it
+# (libui.so, libnativewindow.so, libgui.so, ...), so fill in only the names the
+# stock vendor/system and the blob store did not supply. Stock A12 wins when
+# it is reachable; this keeps the namespace complete when dm-4 does not mount.
+for directory in /system/lib64 /system/lib64/vndk-33 /system/lib64/vndk-sp-33; do
+    [ -d "$directory" ] || continue
+    for library in "$directory"/*.so; do
+        [ -f "$library" ] || continue
+        name=${library##*/}
+        case "$name" in
+            libc.so|libdl.so|libm.so) continue ;;
+        esac
+        if [ -e "/gpu/lib64/$name" ]; then
+            continue
+        fi
         ln -sf "$library" "/gpu/lib64/$name" 2>/dev/null || true
     done
 done
@@ -85,4 +111,14 @@ for library in "$VENDOR_REAL"/lib64/hw/*.so; do
     [ -f "$library" ] || continue
     name=${library##*/}
     ln -sf "$library" "/gpu/lib64/hw/$name" 2>/dev/null || true
+done
+
+# One line in the boot log that says whether the system deps are actually
+# present. The Mali backend needs all of these to reach the GPU.
+for dep in libui.so libnativewindow.so libgui.so libutils.so libbase.so; do
+    if [ -e "/gpu/lib64/$dep" ]; then
+        echo "system dep present: $dep -> $(readlink -f "/gpu/lib64/$dep" 2>/dev/null)"
+    else
+        echo "system dep missing: $dep"
+    fi
 done

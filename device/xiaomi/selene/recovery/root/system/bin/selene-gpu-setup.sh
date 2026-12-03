@@ -31,10 +31,23 @@ ln -sf /dev/block/dm-6 /dev/block/by-name/vendor 2>/dev/null
 ln -sf /dev/block/dm-5 /dev/block/by-name/product 2>/dev/null
 
 # ---------------------------------------------------------------------------
-# Mount blob store (primary, stable source).
-mount -o ro -t ext4 /dev/block/by-name/rescue /gpu-rescue 2>/dev/null &&
-    log "mounted rescue -> /gpu-rescue" ||
-    log "could not mount rescue"
+# Mount blob store (primary, stable source). The by-name symlink is normally
+# created by ueventd, but recovery can come up before it exists, so fall back
+# to the raw block device (rescue is mmcblk0p50 on this device).
+RESCUE_DEV=""
+for candidate in /dev/block/by-name/rescue /dev/block/mmcblk0p50; do
+    if [ -b "$candidate" ]; then
+        RESCUE_DEV="$candidate"
+        break
+    fi
+done
+if [ -n "$RESCUE_DEV" ]; then
+    mount -o ro -t ext4 "$RESCUE_DEV" /gpu-rescue 2>/dev/null &&
+        log "mounted $RESCUE_DEV -> /gpu-rescue" ||
+        log "could not mount $RESCUE_DEV"
+else
+    log "no rescue block device found"
+fi
 
 # ---------------------------------------------------------------------------
 # Try to mount stock vendor (dm-6) and system (dm-4) with retry.
@@ -95,5 +108,62 @@ done
 # Stage soname links from stock partitions + blob store.
 sh /system/bin/selene-gpu-libraries.sh >> "$LOG" 2>&1 || log "library staging failed"
 log "staged: $(ls /gpu/lib64 2>/dev/null | wc -l) libraries in /gpu/lib64"
+
+# ---------------------------------------------------------------------------
+# Publish the GPU configuration to the Mali backend. The values are also in
+# PRODUCT_DEFAULT_PROPERTY_OVERRIDES, but recovery init does not always load
+# prop.default, and a missing ro.aera.gpu.* makes the backend fall straight
+# back to software rendering. Setting them here is the dependable path; if the
+# static values did load, the ro.* writes below are refused and change nothing.
+#
+# Blob store first (stable ext4 on `rescue`), then the stock mount. Do not
+# point these at dm-4/dm-6 directly: AERA remaps the dynamic partitions while
+# it is running, so a path that resolves at post-fs can vanish later.
+BLOB=/gpu-rescue/aera-gpu
+
+set_gpu_prop() {
+    key="$1"
+    value="$2"
+    command -v resetprop >/dev/null 2>&1 && resetprop "$key" "$value" 2>/dev/null
+    setprop "$key" "$value" 2>/dev/null
+    log "$key=$(getprop "$key" 2>/dev/null)"
+}
+
+if [ -f "$BLOB/vendor/lib64/egl/libGLES_mali.so" ]; then
+    DRIVER="$BLOB/vendor/lib64/egl/libGLES_mali.so"
+elif [ -f /vendor/lib64/egl/libGLES_mali.so ]; then
+    DRIVER=/vendor/lib64/egl/libGLES_mali.so
+else
+    DRIVER=""
+fi
+
+if [ -f "$BLOB/vendor/lib64/hw/gralloc.mt6768.so" ]; then
+    GRALLOC="$BLOB/vendor/lib64/hw/gralloc.mt6768.so"
+elif [ -f /gpu/lib64/hw/gralloc.mt6768.so ]; then
+    GRALLOC=/gpu/lib64/hw/gralloc.mt6768.so
+else
+    GRALLOC=/vendor/lib64/hw/gralloc.mt6768.so
+fi
+
+if [ -f "$BLOB/vendor/lib64/hw/hwcomposer.mt6768.so" ]; then
+    HWC="$BLOB/vendor/lib64/hw/hwcomposer.mt6768.so"
+else
+    HWC=/vendor/lib64/hw/hwcomposer.mt6768.so
+fi
+
+if [ -n "$DRIVER" ] && [ -f "$GRALLOC" ] && [ -f "$HWC" ]; then
+    log "GPU stack: driver=$DRIVER gralloc=$GRALLOC hwc=$HWC"
+    set_gpu_prop ro.aera.gpu.mali_driver "$DRIVER"
+    set_gpu_prop ro.aera.gpu.mali_libraries "/gpu/lib64:/vendor/lib64:/system/lib64"
+    set_gpu_prop ro.aera.gpu.gralloc "$GRALLOC"
+    set_gpu_prop ro.aera.gpu.hwcomposer "$HWC"
+    set_gpu_prop ro.aera.gpu.mali_permitted_paths "/gpu:/gpu-rescue:/vendor:/system"
+    set_gpu_prop ro.aera.gpu.hwc_acquire_fence_ownership composer
+    set_gpu_prop ro.aera.gpu.native_fence true
+    set_gpu_prop ro.aera.gpu.mali_buffers 3
+else
+    log "GPU stack incomplete: driver=$DRIVER gralloc=$GRALLOC hwc=$HWC"
+    log "Mali backend will stay in software rendering"
+fi
 
 log "done"
