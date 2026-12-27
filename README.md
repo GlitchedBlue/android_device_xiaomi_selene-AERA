@@ -150,16 +150,20 @@ The exact evidence — kernel IDs, the embedded config lines, the DDK version
 strings, and the questions a 4.14 tree owner would need to answer — is in
 [`docs/KERNEL-4.14.md`](docs/KERNEL-4.14.md).
 
-The vendor is not the variable. The GPU path uses the **stock vendor's own
-files**, byte for byte (`libGLES_mali.so` and `hwcomposer.mt6768.so` have the
-same md5 in `/vendor` and in the staged blob store), and the WLAN firmware comes
-from that vendor's `/firmware`. Nothing in the vendor is patched or replaced.
-The one non-stock file is `gralloc.mt6768.so`, which the vendor does not ship at
-all — selene's Android 13 vendor has only `gralloc.default.so` — and it is the
-gralloc1 shim, which `dlsym`s MediaTek's exported allocator out of the stock
-library. The libs are staged on the `rescue` partition so they are available
-before `/vendor` is mounted; if the real `/vendor` is up early it is bound
-instead.
+The vendor is not the variable. The GPU path uses the **phone's own ROM vendor
+and system files**, byte for byte, and nothing in the vendor is patched or
+replaced. A single `boot.img` flash is all that is needed: at `on post-fs` the
+boot script reads the LP metadata at the head of `super`, loop-mounts the
+`vendor<slot>` and `system<slot>` extents read-only at `/gpu/stock-vendor` and
+`/gpu/stock-system`, and links their libraries into `/gpu/lib64`. The one
+non-stock file is `gralloc.mt6768.so`, which the vendor does not ship at all —
+selene's Android 13 vendor has only `gralloc.default.so` — and it is the
+gralloc1 shim, built as `libaera_gralloc1`, embedded in the ramdisk at
+`/sbin/gralloc.mt6768.so`, and copied to `/gpu/lib64/hw` at boot. The old
+`rescue`-partition blob store is only a fallback if `super` cannot be parsed or
+mounted. Verified on 2026-12-27 with the blob store renamed away: the UI came up
+on `Mali-G52 MC2` through the ROM loop mounts with nothing loaded from
+`/gpu-rescue`.
 
 ### Dual boot: AERA and the system from one image
 

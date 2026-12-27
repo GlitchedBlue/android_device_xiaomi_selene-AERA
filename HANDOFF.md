@@ -1,5 +1,60 @@
 # Handoff / current status
 
+## Boot-only GPU (2026-12-27): verified — one `boot.img` flash is enough
+
+Commit `bb52160`, CI run `52135854078`, release `aera-selene-52135854078`.
+`boot.img` 67,108,864 B, sha256
+`5C99AE611028D10AED520C9DB4E4476AB43C3CE7A47346884E5EBC5CD95E8BAA`.
+Flashed to `boot_a` on the device and booted.
+
+The recovery init runs `selene-gpu-launch.sh` at `on post-fs` (before the
+recovery service). It reads the LP metadata from `super`, computes the
+`vendor_a`/`system_a` extents (32-bit shell maths fixed with `awk`), and
+loop-mounts them read-only at `/gpu/stock-vendor` and `/gpu/stock-system`.
+`selene-gpu-libraries.sh` then links the ROM's own libraries into `/gpu/lib64`
+(1308 entries) and copies the ramdisk-embedded `/sbin/gralloc.mt6768.so`
+(built as `libaera_gralloc1`) to `/gpu/lib64/hw/`. The rescue blob store is only
+a fallback when super parsing/mounting fails. SELinux is switched to Permissive
+by the script: loop reads under Enforcing fail with `I/O error, dev loop0`.
+
+`/tmp/aera-gpu-boot.log` from the device:
+
+```
+mounted rescue -> /gpu-rescue
+slot suffix: _a
+SELinux: Enforcing -> Permissive (loop mounts need Permissive)
+super LP _a: vendor off=3413114880 size=723021824; system off=1569718272 size=1254248448
+mounted /gpu/stock-vendor from /dev/block/loop0 (ext4, offset 3413114880, size 723021824)
+mounted /gpu/stock-system from /dev/block/loop1 (ext4, offset 1569718272, size 1254248448)
+using ROM vendor (/gpu/stock-vendor) and ROM system (/gpu/stock-system/system)
+staged: 1308 libraries in /gpu/lib64
+done
+```
+
+To prove the boot-only path does not depend on the existing blob store, it was
+renamed away (`/gpu-rescue/aera-gpu` -> `/gpu-rescue/aera-gpu.disabled`) and the
+device rebooted. With no blob store present:
+
+- `/tmp/aera-gpu-boot.log`: same `using ROM vendor ...` path, 1308 staged.
+- `/tmp/gralloc1.log`: `using /gpu/lib64/hw/android.hardware.graphics.allocator@4.0-impl-mediatek.so`.
+- `/proc/<recovery>/maps`: 0 paths under `/gpu-rescue`; mapped
+  `/gpu/lib64/hw/gralloc.mt6768.so`,
+  `/gpu/stock-vendor/lib64/egl/libGLES_mali.so`,
+  `/gpu/stock-vendor/lib64/hw/hwcomposer.mt6768.so`,
+  `/gpu/stock-vendor/lib64/hw/android.hardware.graphics.allocator@4.0-impl-mediatek.so`.
+- `logcat`: `I AeraGpu : Mali HWC2 GPU ready: Mali-G52 MC2; 2 shared buffers without readback; native fence disabled`
+  and `I AERA UI : engine initialized at logical 1440x3200 on physical 1080x2400 with zero-copy EGL/LVGL rendering (17.58 MiB); 120 Hz scheduler`.
+- `malitl_*` fence fds and `/dmabuf:Gralloc` open in the recovery process.
+
+The blob store was renamed back to `/gpu-rescue/aera-gpu` afterwards and the
+rescue partition remounted read-only. The shim's `kImplDirs[]` still lists the
+blob store directories before `/gpu/lib64/hw`; on a device with no blob store it
+resolves the `/gpu/lib64/hw` symlink into `/gpu/stock-vendor`, which is inside
+`ro.aera.gpu.mali_permitted_paths`. Slot `_b` (`vendor_b`/`system_b`) has not
+been tested on hardware.
+
+---
+
 Last updated: 2026-11-17 (**Mali GPU acceleration works on the device.** Build
 `43961488385` (`ca912c22`) produced a `boot.img` whose recovery binary carries
 all three GPU patches, and the flashed image composites the AERA UI on the Mali
