@@ -123,17 +123,23 @@ jobs:
           # This run is itself in the list, and it is 'queued' or 'in_progress'
           # while this step executes -- so it has to be excluded or 'active'
           # would always be at least one and the gate would never open.
+          # A gate-only schedule run also concludes "success" even though its
+          # build job was skipped, so counting plain successes makes the next
+          # cron treat HEAD as green forever (this is how the Dec 4-6 failures
+          # stalled). A real build takes well over ten minutes; the gate
+          # finishes in seconds. Only count long runs as build attempts.
           verdict=$(printf '%s' "${runs}" | jq -r --arg me "${GITHUB_RUN_ID}" '
+            def seconds: ((.updated_at | fromdateiso8601) - (.created_at | fromdateiso8601));
             [ .workflow_runs[]
               | select(.name | startswith("Build AERA"))
               | select((.id | tostring) != $me) ]
-            | [ (map(select(.conclusion == "success")) | length),
+            | [ (map(select(.conclusion == "success" and seconds > 600)) | length),
                 (map(select(.status == "in_progress"
                             or .status == "queued"
                             or .status == "pending"
                             or .status == "requested"
                             or .status == "waiting")) | length),
-                (map(select(.conclusion == "failure")) | length) ]
+                (map(select(.conclusion == "failure" and seconds > 600)) | length) ]
             | @tsv')
 
           read -r green active failed <<< "${verdict}"
