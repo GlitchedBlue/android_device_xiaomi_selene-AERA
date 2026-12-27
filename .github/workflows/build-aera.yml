@@ -906,7 +906,7 @@ jobs:
           # over /system. (A /system path made getprop unexecutable mid-install:
           #   CANNOT LINK EXECUTABLE "getprop": library
           #     "/system/lib64/libaera_boot_trim.so" not found)
-          m libaera_boot_trim
+          m libaera_boot_trim libaera_gralloc1
 
           SHIM=$(find "out/target/product/${DEVICE}" -name libaera_boot_trim.so -print -quit)
           if [ -z "${SHIM}" ]; then
@@ -927,6 +927,35 @@ jobs:
           mkdir -p "${DEVICE_PATH}/recovery/root/sbin"
           cp -f "${SHIM}" "${DEVICE_PATH}/recovery/root/sbin/"
           ls -l "${DEVICE_PATH}/recovery/root/sbin/libaera_boot_trim.so"
+
+          # The gralloc1 shim must ship inside the ramdisk for the boot-only GPU
+          # path: the ROM vendor has no gralloc1 module of its own. Build it in
+          # the same `m` invocation (one Soong analysis) and stage it beside the
+          # boot-HAL shim before the main build packs recovery/root.
+          GRALLOC_SHIM=""
+          while IFS= read -r candidate; do
+            if readelf -hW "${candidate}" 2>/dev/null | grep -q 'AArch64'; then
+              GRALLOC_SHIM="${candidate}"
+              break
+            fi
+          done < <(find "out/target/product/${DEVICE}" out/soong/.intermediates \
+            -name libaera_gralloc1.so 2>/dev/null)
+          if [ -z "${GRALLOC_SHIM}" ]; then
+            echo "::error::libaera_gralloc1.so was not produced by 'm libaera_boot_trim libaera_gralloc1'"
+            exit 1
+          fi
+          echo "gralloc shim built: ${GRALLOC_SHIM}"
+          if ! readelf --dyn-syms -W "${GRALLOC_SHIM}" | grep -qE 'OBJECT +GLOBAL +DEFAULT +[0-9]+ HMI$'; then
+            echo "::error::libaera_gralloc1.so does not export HMI"
+            readelf --dyn-syms -W "${GRALLOC_SHIM}" || true
+            exit 1
+          fi
+          if readelf -dW "${GRALLOC_SHIM}" | grep NEEDED | grep -Ev 'libc\.so|libm\.so|libdl\.so'; then
+            echo "::error::libaera_gralloc1.so depends on a library the Mali namespace does not share"
+            exit 1
+          fi
+          cp -f "${GRALLOC_SHIM}" "${DEVICE_PATH}/recovery/root/sbin/gralloc.mt6768.so"
+          ls -l "${DEVICE_PATH}/recovery/root/sbin/gralloc.mt6768.so"
 
           # The gralloc1 shim is in PRODUCT_PACKAGES, so `mka` builds it as
           # part of the image; a separate `m libaera_gralloc1` here would cost a
@@ -1085,6 +1114,18 @@ jobs:
             else
               echo "boot-HAL shim staged at: ${SHIM_IN_ROOT}"
               readelf -sW "${SHIM_IN_ROOT}" | grep -i trim || true
+            fi
+
+            GRALLOC_IN_ROOT=$(find "out/target/product/${DEVICE}" \
+              -path '*recovery/root/sbin/gralloc.mt6768.so' -print -quit 2>/dev/null)
+            if [ -z "${GRALLOC_IN_ROOT}" ]; then
+              echo "::error::gralloc.mt6768.so is missing from the staged recovery root; the boot-only GPU path would have no gralloc1 shim"
+              FAIL=1
+            elif ! readelf --dyn-syms -W "${GRALLOC_IN_ROOT}" | grep -qE 'OBJECT +GLOBAL +DEFAULT +[0-9]+ HMI$'; then
+              echo "::error::staged gralloc.mt6768.so does not export HMI"
+              FAIL=1
+            else
+              echo "gralloc shim staged at: ${GRALLOC_IN_ROOT}"
             fi
 
             # The preload must be scoped to the boot HAL and point at /sbin.
