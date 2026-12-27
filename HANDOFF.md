@@ -104,7 +104,7 @@ audible sound is possible; this is AERA's intended silent-fallback state.**
 
 ## Maintainer change
 
-`9946afb selene: set AERA_MAINTAINER to Blu` changes `vendorsetup.sh` line 27
+`c31517d selene: set AERA_MAINTAINER to Blu` changes `vendorsetup.sh` line 27
 from the previous value to `"Blu"`, inside the selected-device guard. CI run
 `52158025366` was triggered to rebuild the image with the new value compiled in
 (see the top of this file for the release record). `AERA_MAINTAINER_PATCH_VERSION`
