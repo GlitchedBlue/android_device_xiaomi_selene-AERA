@@ -256,6 +256,14 @@ ring buffer is only 256 KiB and the kernel's GPU-DVFS chatter fills it within
 minutes. `/proc/<pid>/maps` and the open `malitl_*` fence fds are the reliable
 witness. Evidence and the full sequence are in `HANDOFF.md`.
 
+The rescue-partition blob store also needs the matching vendor `libc++.so`. An
+older blob-store copy lacks `_ZNSt3__113__hash_memoryEPKvm`, which vendor
+`libpower.so` imports, so `hwcomposer.mt6768.so` fails `RTLD_NOW` before the UI
+starts. On 2026-12-27 the 20261205/20261219 LineageOS 24 vendor `libc++.so` was
+installed in the blob store and GPU init was re-verified on the device
+(`Mali HWC2 GPU ready`, zero-copy EGL/LVGL engine); hashes and details are in
+`HANDOFF.md`.
+
 ## Build
 
 ### GitHub Actions (how images are actually produced)

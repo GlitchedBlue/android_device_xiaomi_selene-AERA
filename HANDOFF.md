@@ -1653,3 +1653,49 @@ ccache hits (99.99%)**, because both images so far were built from
 byte-identical *unpatched* sources. Once the patches actually apply, only the
 touched files miss, so the compile phase should be minutes and soong analysis
 (~25 min) dominates.
+
+## 2026-12-27: blob store restored; `libc++.so` was the last GPU blocker
+
+After reverting the Dec 3 Linux-PC rewrite (`aera-16.0` back to `2d65d46` plus
+`8eba15e`) and restoring the known-good boot image (`AERA-selene-dualboot-dieD419.img`)
+to `boot_a`, AERA recovery still failed to initialize the GPU with
+`Mali: display HAL loading failed` and fell back to `minui`.
+
+The standalone probe gave the exact linker error:
+
+```
+dlopen failed: cannot locate symbol "_ZNSt3__113__hash_memoryEPKvm" referenced by "/gpu/stock-vendor/lib64/libpower.so"...
+```
+
+The blob store's original `vendor/lib64/libc++.so` (1,109,112 bytes, sha256
+`343e49a5...`, from an older vendor snapshot) does not export
+`_ZNSt3__113__hash_memoryEPKvm`. The 29 dependency libraries added to the blob
+store are all from the LineageOS 24 vendor (20261205 and 20261219 builds ship
+identical copies), and `libpower.so` (23,496 bytes, sha256 `e5ed06e8...`) is
+built against the newer libc++. Everything else was already compatible:
+`--egl` reached `Mali-G52 MC2` / OpenGL ES 3.2, and a full NEEDED/symbol closure
+check on `hwcomposer.mt6768.so` found that one missing symbol and nothing else.
+
+Fix: replace only the blob store's `vendor/lib64/libc++.so` with the
+LineageOS 24 vendor `libc++.so` (1,154,016 bytes, sha256
+`b3f9261a...`, taken from the `lineage-24.0-20261205` vendor; identical to the
+20261219 vendor copy). All 29 dependency libs in the blob store already match
+that vendor build. Re-verified on the device in recovery:
+
+- `recovery` stayed up (pid stable), `/dev/mali0` is open and malitl fence fds
+  exist, with both `/gpu/stock-vendor/lib64/egl/libGLES_mali.so` and
+  `/gpu/stock-vendor/lib64/hw/hwcomposer.mt6768.so` mapped;
+- logcat carries `AeraGpu: Mali HWC2 GPU ready: Mali-G52 MC2; 2 shared buffers
+  without readback; native fence disabled` and `AERA UI: engine initialized at
+  logical 1440x3200 on physical 1080x2400 with zero-copy EGL/LVGL rendering
+  (17.58 MiB); 120 Hz scheduler`;
+- the shim allocated buffers through the MediaTek allocator (`allocate primary`
+  succeeded in `/tmp/gralloc1.log`).
+
+Working blob store backup: `known-good/aera-gpu` (98 files: the 68 original
+snapshot files from `recovered-temp/blobstore/aera-gpu`, the 29 dependency libs,
+and the `gralloc.mt6768.so` shim). Original blob-store libc++ is kept as
+`/tmp/libc++.so.blob-old` on the device and in `blobstore-current` /
+`recovered-temp/blobstore`. `AERA-selene-dualboot-dieD419.img` remains the
+rollback boot image in `boot_a`; stock rollback `boot_stock_1116.img` is
+untouched.
