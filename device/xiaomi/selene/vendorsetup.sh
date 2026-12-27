@@ -24,7 +24,7 @@ if [ "$1" = "$FDEVICE" ] || [ "$AERA_BUILD_DEVICE" = "$FDEVICE" ]; then
     export AERA_PRODUCT_PREFIX=AERA
     export AERA_BUILD_STATUS=Unofficial
     export AERA_BUILD_TYPE=Alpha
-    export AERA_MAINTAINER="AERA Selene Port"
+    export AERA_MAINTAINER="Blu"
     # selene ships a stock Android 11 vendor image under an Android 16 recovery,
     # so the vendor/treble compatibility assertion would always fail.
     export AERA_NO_TREBLE_COMPATIBILITY_CHECK=1
