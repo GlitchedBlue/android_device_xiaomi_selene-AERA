@@ -1254,6 +1254,48 @@ jobs:
               print("stop comment failed:", e)
           PY
 
+      # The build appends twrpfastboot=1 to the boot image cmdline for
+      # recovery-as-boot devices. AERA's init only hands a normal boot over
+      # to the ROM (ForceNormalBoot -> switchroot to /first_stage_ramdisk)
+      # when twrpfastboot is ABSENT and the bootloader appended
+      # androidboot.force_normal_boot=1, so with the token present every
+      # boot - normal included - lands in recovery and dual-boot is dead
+      # (verified on device: release 52158025366 stayed in recovery on
+      # `fastboot reboot`). Strip the token from the header cmdline and
+      # extra_cmdline of the images we ship; nothing else in the header
+      # changes. This matches the known-good dualboot rollback image, whose
+      # donor cmdline never had the token.
+      - name: Strip twrpfastboot from boot cmdline (dual-boot)
+        if: success()
+        run: |
+          cd "${WORKDIR}" || exit 0
+          python3 - <<'PY'
+          import glob, os
+
+          device = os.environ["DEVICE"]
+          for path in sorted(glob.glob("out/target/product/%s/*.img" % device)):
+              name = os.path.basename(path)
+              if not (name == "boot.img" or name.startswith("AERA-R")):
+                  continue
+              with open(path, "rb") as fh:
+                  data = bytearray(fh.read())
+              if data[:8] != b"ANDROID!":
+                  print("skip (not a boot image):", path)
+                  continue
+              for off, size in ((64, 512), (608, 1024)):
+                  field = bytes(data[off:off + size]).split(b"\0", 1)[0].decode()
+                  tokens = [t for t in field.split() if t != "twrpfastboot=1"]
+                  new = " ".join(tokens).encode()
+                  if new != field.encode():
+                      data[off:off + size] = new.ljust(size, b"\0")
+                      print("%s: cmdline now: %s" % (path, new.decode()))
+              assert b"twrpfastboot" not in data[64:576], path
+              assert b"twrpfastboot" not in data[608:1632], path
+              with open(path, "wb") as fh:
+                  fh.write(data)
+          print("twrpfastboot stripped from shipped boot images")
+          PY
+
       # ---------------------------------------------------------------------
       # Artifacts
       # ---------------------------------------------------------------------

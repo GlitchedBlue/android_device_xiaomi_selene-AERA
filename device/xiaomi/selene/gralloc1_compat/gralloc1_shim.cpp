@@ -288,11 +288,17 @@ using FreeFn = void (*)(void*);
 // Dl_info is behind _GNU_SOURCE in bionic).
 constexpr const char* kImplName =
     "android.hardware.graphics.allocator@4.0-impl-mediatek.so";
+// Boot-only first: the launch script stages the ROM's own allocator into
+// /gpu/lib64/hw (a symlink into /gpu/stock-vendor). Only if that is missing
+// do we fall back to the rescue blob store, which a clean device (single
+// boot.img flash, no rescue provisioning) does not have mounted at all.
 constexpr const char* kImplDirs[] = {
-    "/gpu-rescue/aera-gpu/vendor/lib64/hw",
     "/gpu/lib64/hw",
-    "/gpu-rescue/aera-gpu/vendor/lib64",
+    "/gpu/stock-vendor/lib64/hw",
     "/gpu/lib64",
+    "/gpu/stock-vendor/lib64",
+    "/gpu-rescue/aera-gpu/vendor/lib64/hw",
+    "/gpu-rescue/aera-gpu/vendor/lib64",
 };
 
 struct Allocator {

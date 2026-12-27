@@ -31,8 +31,10 @@
 #
 # If super cannot be parsed or the ROM stack cannot be mounted, the old rescue
 # blob store (/gpu-rescue/aera-gpu) is used as a fallback so an already
-# provisioned device keeps its working GPU path. A device with no blob store
-# needs nothing but this boot image.
+# provisioned device keeps its working GPU path. Rescue is mounted ONLY in
+# that fallback branch: on the boot-only path this script never touches the
+# rescue partition, so a device with nothing but this boot image flashed has
+# zero /gpu-rescue mounts and zero /gpu-rescue library mappings.
 #
 # This script runs from `on post-fs` in init.recovery.mt6768.rc, before init
 # starts any service class, and `exec` makes init wait for it. It must NOT exec
@@ -201,13 +203,11 @@ mount_loop() {
     return 1
 }
 
-mkdir -p /gpu /gpu-rescue
+mkdir -p /gpu
 
-if [ -e "$RESCUE" ] && ! grep -qs " /gpu-rescue " /proc/mounts; then
-    mount -o ro "$RESCUE" /gpu-rescue 2>/dev/null &&
-        log "mounted rescue -> /gpu-rescue" ||
-        log "could not mount rescue"
-fi
+# NOTE: rescue is deliberately NOT mounted here. The boot-only path below
+# stages everything from the ROM inside `super`; rescue is mounted only in
+# the fallback branch after the ROM path has failed.
 
 slot=$(slot_suffix)
 log "slot suffix: $slot"
@@ -246,7 +246,19 @@ if [ "$rom_ok" = 1 ]; then
     else
         log "library staging failed"
     fi
-elif [ -f "$BLOB/vendor/lib64/egl/libGLES_mali.so" ]; then
+else
+    # ROM path failed. Only now touch rescue, as a fallback for devices that
+    # were provisioned with the old blob store. A clean boot-only device
+    # never reaches the mount below.
+    if [ -e "$RESCUE" ] && ! grep -qs " /gpu-rescue " /proc/mounts; then
+        mkdir -p /gpu-rescue
+        if mount -o ro "$RESCUE" /gpu-rescue 2>/dev/null; then
+            log "mounted rescue -> /gpu-rescue (fallback)"
+        else
+            log "could not mount rescue"
+        fi
+    fi
+    if [ -f "$BLOB/vendor/lib64/egl/libGLES_mali.so" ]; then
     log "ROM stack unavailable; falling back to rescue blob store at $BLOB"
     if [ "$rom_vendor" = 1 ]; then
         umount "$VENDOR_MOUNT" 2>/dev/null
@@ -269,8 +281,9 @@ elif [ -f "$BLOB/vendor/lib64/egl/libGLES_mali.so" ]; then
     else
         log "blob library staging failed"
     fi
-else
-    log "no ROM vendor mount and no blob store at $BLOB; GPU backend will fall back to software"
+    else
+        log "no ROM vendor mount and no blob store at $BLOB; GPU backend will fall back to software"
+    fi
 fi
 
 log "done"
