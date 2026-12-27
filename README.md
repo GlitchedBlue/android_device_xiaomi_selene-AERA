@@ -29,8 +29,8 @@ officially supported AERA device: the build status deliberately remains
 `Unofficial`.
 
 Current release: [`aera-selene-52158025366`](https://github.com/GlitchedBlue/android_device_xiaomi_selene-AERA/releases/tag/aera-selene-52158025366)
-— `boot.img` `67,108,864` bytes; the GitHub release asset carries the
-authoritative SHA-256 digest.
+— `boot.img` `67,108,864` bytes, sha256
+`CB540AB282AE1A92721D8F47670668FDD0D420E0666B86DB86980BBE0FB65381`.
 
 | Area | State |
 | --- | --- |
