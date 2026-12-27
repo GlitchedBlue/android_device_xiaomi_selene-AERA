@@ -1,21 +1,32 @@
 # Flashing AERA on the Redmi 10 (selene)
 
-> **Read this first.** selene stores recovery in the **boot** partition. The
-> release image is a **dual-boot image**: it carries the system's kernel and a
-> hybrid ramdisk, so the phone still boots the installed ROM normally and only
-> starts AERA when the bootloader asks for recovery. You do not have to restore
-> a boot image to get back into Android.
+> **Read this first.** selene stores recovery in the **boot** partition, and
+> this release is a **single `boot.img`** — one flash covers AERA, the installed
+> ROM dual-boot and the boot-only GPU stack. No rescue partition, blob store or
+> extra script needs to be flashed.
 >
-> Keep a backup of the stock boot image anyway. It is the one thing that always
-> gets you out of a bad flash.
+> The image is a **dual-boot image**: it carries the system's kernel and a
+> hybrid ramdisk, so the phone still boots the installed ROM normally and only
+> starts AERA when the bootloader asks for recovery. Keep a backup of your
+> current stock boot image anyway; it is the one thing that always gets you out
+> of a bad flash.
+>
+> Current release:
+> [`aera-selene-52158025366`](https://github.com/GlitchedBlue/android_device_xiaomi_selene-AERA/releases/tag/aera-selene-52158025366)
+> — `boot.img` 67,108,864 bytes; the GitHub release asset carries the
+> authoritative SHA-256 digest.
 
 ## Before you start
 
 1. **Unlock the bootloader** (Mi Unlock). An unlocked bootloader is required.
-2. **Back up the stock boot image.** The firmware package used for this port is
-   `selene_global_images_V12.5.20.0.RKUMIXM`; its `images/boot.img` is a known
-   good restore point. If your ROM is not that package, use the boot image from
-   the ROM you are actually running.
+2. **Back up the boot image from the ROM you are actually running.** The stock
+   boot image is a valid rollback.
+   ```bash
+   adb shell su -c 'dd if=/dev/block/by-name/boot_a of=/sdcard/stock-boot.img'
+   adb pull /sdcard/stock-boot.img
+   ```
+   If ADB root is not available on your ROM, extract `boot.img` from the matching
+   fastboot firmware package. Keep the file somewhere besides the phone.
 3. Install platform-tools (`adb`, `fastboot`) and confirm the device is visible:
    ```bash
    adb devices
@@ -26,58 +37,78 @@
    ```bash
    fastboot getvar current-slot
    ```
+   The tested configuration is current slot `_a`. Slot `_b` is **untested**;
+   do not assume `boot_b` behaves the same.
 
 ## Flash
 
-The AERA output is a boot image:
+Download `boot.img` from the release (or use a local build's
+`out/target/product/selene/boot.img`). The release also carries
+`AERA-R1.0-Alpha-Unofficial-selene.img`, which is the same image under the
+product name.
 
-```
-out/target/product/selene/AERA-R1.0-Alpha-Unofficial-selene.img
-```
-
-or, from the CI release, `boot.img`.
-
-Flash it to the active slot:
+Flash it to `boot_a`:
 
 ```bash
-fastboot flash boot AERA-R1.0-Alpha-Unofficial-selene.img
+fastboot flash boot_a boot.img
 ```
 
-or to both slots explicitly:
+If `current-slot` is not `_a`, the phone will boot the other slot, not this
+image. The verified path is slot `_a`; switching slots or flashing `boot_b` is
+outside what this release has tested.
+
+AVB is not enforced on this unlocked stock bootloader (`verifiedbootstate=orange`,
+`veritymode=disabled`), so no vbmeta re-sign is needed. If a particular device
+refuses to boot with verification enabled, the stock vbmeta from the matching
+firmware can be flashed with verification disabled:
 
 ```bash
-fastboot flash boot_a AERA-R1.0-Alpha-Unofficial-selene.img
-fastboot flash boot_b AERA-R1.0-Alpha-Unofficial-selene.img
-```
-
-If the device refuses to boot because of verified boot, disable verification
-with the stock vbmeta image from the same firmware package:
-
-```bash
-fastboot --disable-verity --disable-verification flash vbmeta images/vbmeta.img
+fastboot --disable-verity --disable-verification flash vbmeta vbmeta.img
 ```
 
 ## Boot into Android
 
 Nothing special. Power on, or let the flash reboot it, and the installed ROM
-comes up. The image is a drop-in replacement for the stock boot image.
+comes up. The image is a drop-in replacement for the stock boot image on the
+stock MIUI 14 / Android 13 layout.
 
 ## Boot into recovery
 
 Because recovery is in `boot`, the bootloader has to be told to ask for it:
 
 - From Android: `adb reboot recovery`
-- From fastboot: `fastboot reboot` then hold **Volume Up** while booting
-- Power off, then hold **Volume Up + Power**
+- From fastboot: `fastboot reboot`, then hold **Volume Up** while booting
+- Power off, then hold **Volume Up + Power** until the AERA splash appears
 
 The device reports `ro.boot.mode=recovery` when this works. Booting normally
-afterwards is just a reboot — AERA does not replace or uninstall anything.
+afterwards is just a reboot — AERA does not replace or uninstall anything in
+the ROM.
+
+## What the single `boot.img` contains
+
+- **AERA recovery** as the primary ramdisk.
+- **The installed system's first stage** under `/first_stage_ramdisk` (the
+  system fstab and `e2fsck`), so normal boot hands over to the ROM's own init.
+- **The boot-only GPU path.** At `on post-fs`, `selene-gpu-launch.sh` resolves
+  `vendor<slot>` and `system<slot>` from the LP metadata at the head of `super`,
+  loop-mounts them read-only at `/gpu/stock-vendor` and `/gpu/stock-system`, and
+  stages the ROM's own libraries into `/gpu/lib64`. The gralloc1 shim is embedded
+  in the ramdisk (`/sbin/gralloc.mt6768.so`, built as `libaera_gralloc1`).
+
+No rescue-partition blob store is needed for the GPU. The rescue partition is
+only a fallback if `super` parsing/mounting fails. The GPU path expects the
+stock ROM's `vendor` and `system` images inside `super`; a custom ROM with a
+different layout is untested, and if the ROM lacks the expected Mali libraries
+AERA falls back to software rendering.
+
+`device/xiaomi/selene/gralloc1_compat/` is the source of the shim;
+`selene-gpu-libraries.sh` does the library staging. See the README for the
+device evidence.
 
 ## How the two live in one image
 
 `boot_a` holds the system's kernel plus a hybrid ramdisk: AERA's recovery
-ramdisk at the root, and the system's `/first_stage_ramdisk` (the fstab and
-`e2fsck`) alongside it.
+ramdisk at the root, and the system's `/first_stage_ramdisk` alongside it.
 
 - **Normal boot.** init bind-mounts the system's `/first_stage_ramdisk` over `/`
   before first stage, so the system's own init and fstab run and the ROM comes
@@ -90,29 +121,56 @@ The first-stage fstab is the system's, not AERA's. AERA's recovery fstab uses
 lists erofs then ext4 with no AVB, which is what first-stage `fs_mgr` needs to
 mount both HyperOS (erofs) and MIUI (ext4) systems.
 
-## Restore the stock boot image
+## Restore a rollback image
+
+Use the stock boot image you saved before flashing:
 
 ```bash
-fastboot flash boot images/boot.img
+fastboot flash boot_a stock-boot.img
 ```
 
-or flash the boot image from the ROM you are running. Do this if the phone will
-not boot at all, or if you are going back to a plain stock boot image.
+Or flash the `boot.img` from the ROM you are running. Do this if the phone will
+not boot at all, or when returning to a plain stock boot image. A known-good
+dual-boot rollback from this project is `AERA-selene-dualboot-dieD419.img`
+(`boot_a`), but the stock image is the clean rollback.
+
+## Known limitations
+
+- **No audible sound.** The first release ships only AERA's silent fallback
+  bridge; audio is optional per the AERA wiki and not implemented for selene.
+- **Slot `_b` is untested.** The boot script handles the suffix in code, but
+  only `_a` was booted on hardware.
+- **Mobile data is not available.** WiFi is the only network path.
+- **WiFi release tests still open:** saved-network auto-connect after reboot,
+  off/on/off/on, disconnect/reconnect, MAC stability, Unicode/symbol credentials
+  and Android WiFi after recovery are not yet re-tested on this build. WPA2-PSK
+  works; WPA3 is untested.
+- **`/sdcard` may be empty before user unlock** on an encrypted device; this is
+  expected, AERA uses `/data/recovery` for early settings.
+- **Custom ROM `super` layouts are untested** for the boot-only GPU path.
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 | --- | --- |
 | Black screen, no ADB | Kernel/DTB mismatch, or ramdisk too large for the 64 MiB boot partition |
-| Boots Android when you wanted recovery | The bootloader did not ask for recovery; use `adb reboot recovery` rather than a plain reboot |
+| Boots Android when you wanted recovery | The bootloader did not ask for recovery; use `adb reboot recovery` or hold Volume Up |
 | Boots AERA on a normal boot | The hybrid ramdisk lost its `first_stage_ramdisk`, so first stage never handed over to the system |
 | Stuck at splash | Missing HAL libs; capture `recovery.log` and `logcat` |
-| `/data` will not mount | Decryption/keymaster issue; see `docs/PORTING-NOTES.md` |
+| Software rendering / no `Mali HWC2 GPU ready` | `super` metadata/mount failure or missing ROM GPU libraries; check `/tmp/aera-gpu-boot.log` |
+| `/data` will not mount | Decryption/keymaster issue; see `docs/PORTING-NOTES.md` and `docs/BRINGUP.md` |
+| No sound in AERA | Expected in this release: only the silent fallback bridge is built |
 | Fastboot rejects the image | AVB/verification still enabled; flash the stock `vbmeta.img` with verification disabled |
+| Flash wrote the wrong slot | Check `fastboot getvar current-slot`; only `boot_a` is tested |
 
 ### The image is close to the partition limit
 
-The dual-boot image is about 63.15 MiB of the 64 MiB `boot` partition. That
-leaves under 1 MiB of ramdisk headroom, so adding large files to
-`recovery/root` can push it over and produce a black screen. Check the size
-before flashing a locally built image.
+The dual-boot image content is about 63.15 MiB of the 64 MiB `boot` partition
+and the released file is padded to 67,108,864 bytes. That leaves little ramdisk
+headroom, so adding large files to `recovery/root` can push it over and produce
+a black screen. Check the output size before flashing a locally built image.
+
+## Release evidence
+
+Current status, verification notes and open release-test gaps are in
+[`../HANDOFF.md`](../HANDOFF.md) and [`BRINGUP.md`](BRINGUP.md).

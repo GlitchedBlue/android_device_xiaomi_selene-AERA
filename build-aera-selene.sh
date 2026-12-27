@@ -86,6 +86,30 @@ set +u
 # shellcheck disable=SC1091
 source build/envsetup.sh
 lunch "twrp_${DEVICE}-bp2a-eng"
+
+# Build and stage the two shims into recovery/root/sbin before packing
+# boot.img. CI does the same: without them the boot-control HAL has no
+# android::base::Trim and the boot-only GPU path has no gralloc1 module.
+log "Building and staging shims"
+m libaera_boot_trim libaera_gralloc1
+
+SHIM=$(find "out/target/product/$DEVICE" -name libaera_boot_trim.so -print -quit 2>/dev/null)
+[ -n "$SHIM" ] || SHIM=$(find out/soong/.intermediates -name libaera_boot_trim.so -print -quit 2>/dev/null)
+[ -n "$SHIM" ] || die "libaera_boot_trim.so was not produced"
+mkdir -p "device/xiaomi/$DEVICE/recovery/root/sbin"
+cp -f "$SHIM" "device/xiaomi/$DEVICE/recovery/root/sbin/libaera_boot_trim.so"
+
+GRALLOC_SHIM=""
+while IFS= read -r candidate; do
+    if readelf -hW "$candidate" 2>/dev/null | grep -q 'AArch64'; then
+        GRALLOC_SHIM="$candidate"
+        break
+    fi
+done < <(find "out/target/product/$DEVICE" out/soong/.intermediates \
+    -name libaera_gralloc1.so 2>/dev/null)
+[ -n "$GRALLOC_SHIM" ] || die "64-bit libaera_gralloc1.so was not produced"
+cp -f "$GRALLOC_SHIM" "device/xiaomi/$DEVICE/recovery/root/sbin/gralloc.mt6768.so"
+
 set -u
 
 # selene is recovery-as-boot, so the recovery image is boot.img.

@@ -1,0 +1,325 @@
+# AERA bring-up checklist vs. selene
+
+This maps the AERA wiki's **Device bring-up** page
+(<https://aera-recovery.com/wiki/#bringup>) against the Xiaomi Redmi 10
+(`selene`) port as it stands for the first public release (AERA 16, `R1.0`,
+Unofficial/Alpha). The wiki is the checklist; this page records status, the
+evidence behind it, and what is still open. Nothing below is claimed without a
+pointer to evidence or an explicit "not tested" label.
+
+## Summary
+
+| Wiki section | Status on selene | Notes |
+| --- | --- | --- |
+| Starting point | done | TWRP/PBRP tree used only as hardware base; AERA format taken from chiron-AERA |
+| Build configuration | done | `AERA_BUILD_DEVICE` before `envsetup`; flags checked against their consumers |
+| Partitions / size | done, one gap | single `boot.img` 64 MiB budget; slot `_b` untested; custom-ROM `super` untested |
+| Decryption | done, partial re-test | FBE v2 + metadata verified during bring-up; locked/no-passcode paths open on release build |
+| Graphics & touch | done | boot-only ROM GPU path verified 2026-12-27; adaptive UI; touch works |
+| Wi-Fi | partial | scan + supplicant verified on boot-only image; full release connection matrix open |
+| Mobile data | **not implemented** | intentional; WiFi-only, no `aera-cellular-provider` |
+| Audio | **not implemented** (optional) | silent fallback only; kernel ALSA card present but no AERA bridge |
+| USB & PC | done, fastbootd re-test open | MTP, exFAT, USB init verified; fastbootd actual slot/partition state not re-tested in this pass |
+| Settings | done, persistence re-test open | early caches at `/data/recovery`; locked-user persistence not re-verified |
+| Release checks | in progress / honest | status Unofficial, limitations published, CI builds real artifacts |
+| Evidence / logs | done | procedures below follow the wiki's collection commands |
+
+## Starting point
+
+- Installed firmware recorded: stock MIUI 14 `V14.0.7.0.TKUMIXM` (Android 13),
+  vendor tree Android 11 under an Android 16 recovery, stock test package
+  `selene_global_images_V12.5.20.0.RKUMIXM`.
+- Kernel: dieD `4.19.325-cip136-st20-dieD`, embedded in the release `boot.img`,
+  with the matching DTBO/DTB. The stock 4.14 kernel is documented separately in
+  [`KERNEL-4.14.md`](KERNEL-4.14.md); it cannot run GPU acceleration or (without
+  a matching module built from the same tree) WiFi.
+- Partitions: A/B (`_a` tested, `_b` untested), virtual A/B, dynamic `super`
+  (9,126,805,504 B) holding `system`, `vendor`, `product`.
+- Recovery lives in `boot` (`BOARD_USES_RECOVERY_AS_BOOT := true`). No
+  `recovery` partition exists.
+- Hardware adaptation stays in the device tree (`device/xiaomi/selene`), not in
+  shared recovery code, except for the carrier-agnostic recovery patches already
+  tracked under `patches/` and asserted by CI.
+- Rollback: keep the stock image from the running ROM
+  (`md5 65275652ea012c5b04f85207c4d23627` for the MIUI 14 package boot image);
+  the known-good dual-boot rollback is `AERA-selene-dualboot-dieD419.img`
+  (`sha256 9BFE2A9C27424BEEEF7D21D52BCFF0416AFA49101E3F0AE21C859F626C04B467`).
+
+## Build configuration and clean environment
+
+- `AERA_BUILD_DEVICE=selene` is exported before `source build/envsetup.sh`.
+  `export` in the calling shell, not inside the guard. Product/lunch name is
+  `twrp_selene-bp2a-eng` (inherited prefix; UI is AERA).
+- Flags live where their consumers read them: hardware/early build flags in
+  `BoardConfig.mk`, product behaviour in `aera_selene.mk` / `device.mk`,
+  environment exports in `vendorsetup.sh` inside the selected-device guard.
+- `AERA_MAINTAINER="Blu"`, `AERA_BUILD_STATUS=Unofficial`,
+  `AERA_BUILD_TYPE=Alpha`, `AERA_NO_TREBLE_COMPATIBILITY_CHECK=1`,
+  `AERA_VANILLA_BUILD=1`, `AERA_ENABLE_ROOT_MANAGER=0`.
+- Value types checked against consumers: `AERA_ENABLE_WLAN := 1` (make var
+  compared to `"1"`), `AERA_UI_ADAPTIVE_RESOLUTION := true`,
+  `AERA_EDIT_FSTAB` / `TW_NO_EXFAT_FUSE := true`, numeric
+  `AERA_USE_FSCRYPT_POLICY := 2`.
+- CI is the canonical build (`.github/workflows/build-aera.yml`): fresh
+  `ubuntu-24.04` runner, `AERA_BUILD_DEVICE=selene` before `envsetup`, both
+  shims built and staged into `recovery/root/sbin` before packing, artifact and
+  binary assertions, then a release tagged `aera-selene-<run id>`.
+- Local build parity: `build-aera-selene.sh` now runs the same
+  `m libaera_boot_trim libaera_gralloc1` + staging step before
+  `mka adbd bootimage`.
+
+## Boot image, partitions and size
+
+- Recovery-as-boot, boot header v2, kernel base `0x40078000`, page size 2048,
+  ramdisk offset `0x07c08000`, tags offset `0x0bc08000`.
+- Physical budget is 64 MiB; the released `boot.img` is 67,108,864 bytes. The
+  dual-boot ramdisk content is roughly 63.15 MiB, leaving little headroom. The
+  tree drops `rclone` (`SELENE_RCLONE_OUT` trim rule) to stay inside it. Do not
+  raise the configured size to hide growth.
+- Fstab: recovery `recovery.fstab` plus vendor `fstab.mt6768` for decryption;
+  `TARGET_RECOVERY_FSTAB` points at the tree's file. `total` logical partition
+  entries use the real block paths and slot suffixes.
+- Multi-slot: boot logic derives the slot suffix (`vendor<slot>`,
+  `system<slot>`) from `ro.boot.slot_suffix`. **Only `_a` has been booted on
+  hardware.** `_b` is untested; do not assume parity.
+- `fastbootd` is built in (`AERA_INCLUDE_FASTBOOTD := true`,
+  `librecovery_fastboot`), but its actual slot/partition operations were not
+  re-tested in this release pass. Bootloader `fastboot` flashing of `boot_a` was
+  tested. No destructive partition tests were run.
+- Custom-ROM `super` layouts (different dynamic group layout, non-MIUI vendor)
+  are **untested** for the boot-only GPU parser.
+
+## Decryption and service ordering
+
+- `AERA_INCLUDE_CRYPTO`, `AERA_INCLUDE_FBE`, `AERA_INCLUDE_FBE_METADATA_DECRYPT`
+  are enabled; `AERA_USE_FSCRYPT_POLICY := 2` matches the installed vendor fstab
+  and Android 13 policy.
+- Keymaster 4.1 (`beanpod`), gatekeeper 1.0 and MicroTrust TEE are staged from
+  the PBRP tree. `init.recovery.mt6768.rc` starts `teei_daemon` and waits for
+  `vendor.sys.listener.registered` before `beanpod`.
+- Boot-control HAL: prebuilt Android 11 `android.hardware.boot@1.0-impl-1.2-mtkimpl.so`
+  imports `android::base::Trim(std::string const&)`, which Android 16 `libbase`
+  no longer exports. `libaera_boot_trim` re-exports that one symbol and is
+  `LD_PRELOAD`ed **only** into the `boot-hal-1-2` service from `/sbin` (the
+  global preload broke every dynamic binary once a zip mounted `/system`). The
+  VINTF manifest declares 1.0/1.1/1.2; `init.svc.boot-hal-1-2` was verified
+  `running` and slot/wipe operations worked during bring-up.
+- Boot HAL is lazy-started; it is not listed in `init.recovery.mt6768.rc` as a
+  `start` line. That is expected with the `<interface>` declarations.
+- Verified during bring-up: PIN-locked `/data` decrypts and mounts; FBE v2 +
+  metadata. Release-build gaps: re-test a locked PIN/pattern device and a
+  no-passcode device, skipping unlock, failed unlock, successful unlock and a
+  secondary Android user. Never write vendor keys, `persist` or encryption
+  metadata as a speculative fix.
+- Wrong-credential handling and KeyMint keyblob upgrades were not exercised
+  further in this pass.
+
+## Graphics, panel and touch
+
+- Native GPU path: MediaTek `r32p1` (UK 11.38 kernel, 11.31 userspace), Mali
+  HWC2 composer in-process, zero-copy EGL/LVGL, gralloc1 shim
+  (`gralloc1_compat/`, built as `libaera_gralloc1`) on top of MediaTek's
+  allocator. `gralloc.default.so` is not used.
+- **Boot-only path verified 2026-12-27** (run `52135854078`, commit `bb52160`):
+  `selene-gpu-launch.sh` at `on post-fs` parses LP metadata from `super`,
+  loop-mounts `vendor<slot>`/`system<slot>` read-only at `/gpu/stock-vendor` and
+  `/gpu/stock-system`, stages the ROM's own libraries (1308 entries) into
+  `/gpu/lib64`, and copies the ramdisk-embedded gralloc shim. No blob store or
+  rescue flash is required. Proof: blob store renamed away, cold boot, zero
+  `/gpu-rescue` mappings in `/proc/<recovery>/maps`, `Mali HWC2 GPU ready:
+  Mali-G52 MC2`, and `engine initialized ... with zero-copy EGL/LVGL rendering`.
+  The renderer line confirms the native GPU path, not just a visible UI.
+- Rescue-partition blob store (`/gpu-rescue/aera-gpu`) remains only as a
+  fallback when super parsing/mounting fails. Its vendor `libc++.so` must be
+  new enough for `libpower.so` (`_ZNSt3__113__hash_memoryEPKvm`); the older
+  snapshot lacked it. The release publishes `gralloc.mt6768.so` for that
+  fallback.
+- Display geometry: `AERA_UI_ADAPTIVE_RESOLUTION := true`, `AERA_SCREEN_H := 2400`,
+  `AERA_STATUS_H := 100` (and insets in `BoardConfig.mk`). AERA converts the
+  1080-wide theme reference to a 1440×3200 logical canvas rendered to the
+  1080×2400 physical panel. The `logical 1440x3200 on physical 1080x2400` line
+  is expected, not a defect. Panel brightness node:
+  `/sys/class/leds/lcd-backlight/brightness`. Actual brightness range and clock/
+  battery/recording-indicator placement against cutouts were not exhaustively
+  tested; the status height/insets match the 1080×2400 layout.
+- Touch: stock MTK touch firmware/nodes staged from vendor; `hbtp_vm`
+  blacklisted so the active driver binds. Verified: touch coordinates, list
+  scrolling, taps, long-press and edge gestures work in the UI. Held keys and
+  every gesture were not separately instrumented. Cold boot re-test: the
+  2026-12-27 boot-only proof was a cold boot after renaming the blob store;
+  touch was exercised then.
+- Kernel limitation: stock 4.14 has Mali r26p0 (UK 11.27) and the r32p1
+  userspace rejects it; software canvas only. See [`KERNEL-4.14.md`](KERNEL-4.14.md).
+
+## Wi-Fi
+
+- `AERA_ENABLE_WLAN := 1` in `aera_selene.mk`. Kernel: dieD 4.19 with
+  `CONFIG_MTK_COMBO_WIFI=y` and `CONFIG_WLAN_DRV_BUILD_IN=y`; in-tree driver, so
+  no recovery-side module load is needed on the shipped kernel.
+- Ramdisk ships `wmt_loader`, `wmt_launcher`, the connsys firmware/config files
+  and AERA's `wpa_supplicant`/`wpa_cli`/`dhcptool`.
+  `init.recovery.wifi.rc` runs `aera-wlan-up.sh --boot`, which waits for the
+  launcher's `Calibration end` line before writing `/dev/wmtWifi` (writing early
+  triggers a WMT assert and `WMT turn on WIFI fail!` until reboot). No WLAN
+  module is loaded before decryption because none is needed; the script's
+  optional `insmod` fallback is only for kernels that ship the driver as
+  modules and is not part of the verified path.
+- Verified during bring-up: `wlan0` up, `wpa_cli ping` → `PONG`, scan, DHCP,
+  `ping 8.8.8.8`, DNS and HTTP fetch through a phone hotspot; 5 GHz channels
+  advertised (25). WPA2-PSK works.
+- Verified on the 2026-12-27 boot-only image: calibration completed, `wlan0`
+  registered, `wpa_supplicant` running, control socket `PONG`, `wpa_cli scan`
+  returned 6 APs. No saved network was present, so `wpa_state=DISCONNECTED` was
+  expected.
+- **Open release-test matrix** (wiki requires these explicitly):
+  - saved-network auto-connect after reboot;
+  - manual connection on the release build;
+  - Wi-Fi off/on/off/on without reboot;
+  - disconnect/reconnect;
+  - MAC address stability across recovery boots (repeated random MACs exhaust
+    DHCP leases);
+  - Unicode SSIDs and passwords containing symbols;
+  - firmware/config lookup paths and module state (in-tree, no module);
+  - boot Android after recovery and confirm Wi-Fi still works with no leftover
+    incompatible configuration.
+- WPA3/SAE: untested and not in the driver's advertised `key_mgmt`; treat
+  WPA3-only networks as unsupported. Keep shared logs free of credentials.
+
+## Mobile data
+
+- **Not implemented and intentional.** `AERA_ENABLE_MOBILE_DATA` is unset in
+  `vendorsetup.sh`; the tree ships no `aera-cellular-provider` and no modem/
+  telephony bring-up. `ccmni*` interfaces exist on the kernel side but cannot
+  be dialled. WiFi is the only network path. No EFS/NV/calibration partitions
+  were written.
+- Adding it later needs the cellular provider package plus modem transport,
+  firmware and startup sequences matched to the installed ROM. SIM selection,
+  APN, PIN, signal/network-type reporting, real DNS/internet, fallback to WiFi,
+  reconnect and post-recovery Android connectivity would all need testing.
+
+## Audio
+
+- **Not implemented in the first release; AERA's optional no-audio path is
+  used.** Wiki: audio is optional, and a device without working sound must not
+  lose browsing because the stack is missing.
+- Device evidence (2026-12-27): `/proc/asound/cards` shows `mt6768-mt6358`;
+  `/dev/snd/controlC0` and `pcmC0D*` exist. The ramdisk ships only
+  `aera-audio-null-bridge` and `aera-artillery-audio`. `aera-audio-bridge` and
+  `aera-audio-bootstrap` are not built or shipped. Starting the null bridge
+  logs `AERA audio: using silent fallback`; the volume file defaults to `30`;
+  `aera-artillery-audio` exits 0 with no bridge. The stock vendor has the
+  32-bit `audio.primary.mt6768.so`, the 64-bit `audio.primary.default.so` and
+  `libtinyalsa.so`, but no AERA audio integration was written.
+- Result: **no audible sound is possible on this release.** UI and browsing
+  remain usable via the null bridge. This is not presented as working audio.
+- Future work: compatible `aera-audio-bridge`/bootstrap, vendor audio HAL
+  package and mixer paths, audio policy/configuration, firmware and amplifier
+  dependencies, volume/rate/channel handling, browser and Artillery playback,
+  pause/resume and video sync, and Android audio after leaving recovery. Never
+  copy another device's speaker configuration.
+
+## USB, PC Connection and fastbootd
+
+- `AERA_EXCLUDE_DEFAULT_USB_INIT := true` with the tree's own
+  `init.recovery.usb.rc`; MTK `musb-hdrc` + configfs. ADB verified before and
+  after decryption (a brief reconnect around USB reconfiguration is expected).
+- MTP over FunctionFS (`ffs.mtp`): enumerates as `USB\VID_2717&PID_FF48` (WPD
+  "Redmi 10"); Explorer shows Internal Storage and MicroSD; a copied file landed
+  in `/data/media/0` with matching contents. No kernel `f_mtp` needed.
+- exFAT MicroSD uses the kernel `exfat` driver (`TW_NO_EXFAT_FUSE := true`);
+  `exfat-fuse` silently returned zero bytes and is disabled. Read a 2.2 MB JPEG
+  at ~12 MB/s. USB mass storage works.
+- fastbootd is compiled in and the bootloader path was verified; **fastbootd
+  actual slot/partition state was not re-tested in this pass**. No destructive
+  slot tests were run.
+- Sideload: not re-tested in this pass; ZIP install from storage returns
+  `{"code":0}` with the ZIP's own success marker. A harmless sideload package
+  check is still open.
+- PC Connection (the recovery-side app) was not exercised on this release; it
+  starts only after unlock, consistent with AERA's design, and no desktop-side
+  test was run.
+
+## Settings before unlock and install protection
+
+- `AERA_ALLOW_EARLY_SETTINGS_LOAD := 1`,
+  `AERA_SETTINGS_ROOT_DIRECTORY := /data/recovery`,
+  `AERA_MISCELLANEOUS_ROOT_DIRECTORY := /sdcard`.
+- Verified on device: `/data/recovery/AERA` exists and early settings use
+  `/data/recovery` as root. The early UI cache is
+  `<root>/AERA/early-ui.conf` (appearance, language, clock, install protection
+  and saved Developer Settings overrides; no WLAN passwords). Early Wi-Fi, when
+  present, uses `<root>/AERA/early-wifi.json`.
+- Open: on a locked PIN user, re-verify early cache reload and save path,
+  unlock-screen language/theme, missing/unreadable early storage falling back to
+  defaults without blocking recovery, and Volume Down skipping saved Developer
+  Settings tuning. `AERA_ENABLE_ABL_PRESERVATION` is not enabled (unverified on
+  this device). Root Manager is disabled (`AERA_ENABLE_ROOT_MANAGER=0`), so no
+  `ksud`/root assets are shipped.
+- Install protection paths and manual partition flashing remain distinct; no
+  boot-chain partitions were changed as a test.
+
+## Release checks and packaging
+
+- Build status `Unofficial`, build type `Alpha`, maintainer `Blu`. A public
+  repository does not make the device officially supported; the README says so.
+- CI publishes per-run artifacts from the finished build: `boot.img`,
+  `AERA-R1.0-Alpha-Unofficial-selene.img` (same image under the product name),
+  `AERA-R1.0-Alpha-Unofficial-selene.zip` and `gralloc.mt6768.so`. SHA-256 is
+  computed from the actual files; the ZIP's own artifact hash is not copied from
+  an earlier build. The release tag is `aera-selene-<run id>`.
+- CI asserts the built recovery root carries both shims, the gralloc shim
+  exports `HMI`, the boot HAL `.rc` preloads `/sbin/libaera_boot_trim.so`, the
+  GPU patch markers are in the binary and the manifest has `@1.2`; the release
+  step fails loudly on missing artifacts.
+- Verified during bring-up: fresh boot, UI/touch, decryption, backup/restore
+  (`boot.emmc.win` 64 MB + `.sha2` + `recovery.log`), zip install, screenshot
+  from the HWC2 client target, MTP, exFAT card, USB mass storage, slot/wipe
+  operations with boot HAL running.
+- Tested on 2026-12-27 boot-only image: one-`boot.img` flash to `boot_a`,
+  recovery boot, boot-only GPU with blob store removed, battery charging, input
+  events, `/data` (dm-6 f2fs, 47 GB with ~23 GB free), Wi-Fi scan and supplicant
+  socket.
+- Still open on the release artifact: full Wi-Fi matrix above, slot `_b`,
+  fastbootd state, sideload smoke test, format-data on a sacrificial setup,
+  secondary user, no-passcode/locked-user settings and audio (not implemented).
+  Format-data is destructive and was not run on the daily driver.
+- Plugins, update detection, root target inspection and PC Connection were not
+  exercised; Root Manager is off.
+
+## Logs and evidence collection
+
+Use the wiki's commands when reproducing a failure:
+
+```bash
+adb devices
+adb pull /tmp/recovery.log recovery.log
+adb logcat -d -b all > logcat.txt
+adb shell dmesg > dmesg.txt
+adb shell getprop > properties.txt
+```
+
+Record device, firmware, AERA build, whether userdata is unlocked, and exact
+reproduction steps. Check shared logs for credentials, serial numbers and
+personal information before posting. The main `logcat` ring buffer is only
+256 KiB and the GPU-DVFS chatter fills it within minutes, so the reliable GPU
+witnesses are `/proc/<recovery>/maps`, open `malitl_*` fence fds
+`/proc/<recovery>/fd`, `/tmp/aera-gpu-boot.log` and `/tmp/gralloc1.log`.
+Missing `logcat` output can mean `logd` was not packaged; check
+`AERA_INCLUDE_LOGCAT` / `TARGET_USES_LOGD` before changing the kernel.
+
+## What to do next (in order)
+
+1. Run the release Wi-Fi matrix and record pass/fail per item.
+2. Test slot `_b` only if you are prepared to recover `boot_b`; otherwise keep
+   `_a` as the documented supported slot.
+3. Re-test locked-PIN, no-passcode and early-settings persistence on the release
+   build.
+4. Optional audio bring-up: package a compatible AERA bridge/bootstrap and
+   vendor MTK audio HAL policy, then run playback tests and an Android audio
+   check after leaving recovery.
+5. Fastbootd slot/partition state and a harmless sideload test.
+6. Mobile data remains a separate, larger optional effort requiring a cellular
+   provider.
+
+See [`../HANDOFF.md`](../HANDOFF.md) for the current release record and
+[`HISTORY.md`](HISTORY.md) for the detailed bring-up log.

@@ -1,5 +1,12 @@
 # Running AERA on selene's stock 4.14 kernel
 
+> **First-release scope.** The AERA release `boot.img` ships the dieD 4.19.325
+> kernel, where WiFi and GPU acceleration work. This page is reference
+> material for running the same userspace on the stock 4.14 kernel, which is
+> not the release configuration. A 4.19 vendor ROM will not boot on a 4.14
+> kernel (init runs, `system_server` never starts); use a 4.14 kernel only with
+> a 4.14 vendor ROM.
+
 AERA boots and works on both kernels selene has. Two kernel capabilities are
 missing on 4.14, and both are kernel-side: WiFi and GPU acceleration. This note
 is the exact evidence, so someone with the 4.14 tree can answer without
