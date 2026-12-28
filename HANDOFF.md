@@ -14,8 +14,8 @@ open release-test gaps, is in [`docs/BRINGUP.md`](docs/BRINGUP.md).
 | | |
 | --- | --- |
 | Build command | CI: `.github/workflows/build-aera.yml` (canonical). Local: `./build-aera-selene.sh` |
-| Release tag | `aera-selene-52158025366` — CI success, published 2026-12-27T20:04:56Z |
-| `boot.img` | `67,108,864` bytes, sha256 `cb540ab282ae1a92721d8f47670668fdd0d420e0666b86db86980bbe0fb65381` |
+| Release tag | `aera-selene-52169419138` — CI success, published 2026-12-27T21:53:27Z |
+| `boot.img` | `67,108,864` bytes, sha256 `148ec6ffece9a47d40b96263d95b44ee5b2ec36e84ed08ba2567832707551004` |
 | Other assets | `AERA-R1.0-Alpha-Unofficial-selene.img` (same image), `AERA-R1.0-Alpha-Unofficial-selene.zip`, `gralloc.mt6768.so` (fallback only) |
 | Tested slot | `boot_a` (`/dev/block/mmcblk0p27`); `boot_b` (`mmcblk0p43`) untested |
 

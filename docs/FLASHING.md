@@ -12,9 +12,9 @@
 > of a bad flash.
 >
 > Current release:
-> [`aera-selene-52158025366`](https://github.com/GlitchedBlue/android_device_xiaomi_selene-AERA/releases/tag/aera-selene-52158025366)
+> [`aera-selene-52169419138`](https://github.com/GlitchedBlue/android_device_xiaomi_selene-AERA/releases/tag/aera-selene-52169419138)
 > — `boot.img` 67,108,864 bytes, sha256
-> `CB540AB282AE1A92721D8F47670668FDD0D420E0666B86DB86980BBE0FB65381`.
+> `148EC6FFECCE9A47D40B96263D95B44EE5B2EC36E84ED08BA2567832707551004`.
 
 ## Before you start
 
