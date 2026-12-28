@@ -147,12 +147,12 @@
      return true;
    }
  
-+  if (!HasExtension(egl_extensions, "EGL_ANDROID_image_native_buffer") ||
++  if (!HasExtension(egl_extensions, "EGL_EXT_image_dma_buf_import") ||
 +      !HasExtension(gl_extensions, "GL_OES_EGL_image") ||
 +      eglCreateImageKHR == nullptr || eglDestroyImageKHR == nullptr ||
 +      image_target == nullptr) {
 +    __android_log_print(ANDROID_LOG_WARN, kLogTag,
-+                        "native-buffer image import is unavailable");
++                        "dma-buf image import is unavailable");
 +    Shutdown();
 +    return false;
 +  }
