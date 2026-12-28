@@ -462,8 +462,21 @@ int RunLifecycleProbe(const char* path, bool teardown) {
 // build to discover.
 bool AllocateScanout(const char* shim_path, uint32_t width, uint32_t height,
                      buffer_handle_t* out, int count, gralloc1_device_t** out_device,
-                     uint32_t* out_strides = nullptr) {
-  void* library = dlopen(shim_path, RTLD_NOW);
+                     uint32_t* out_strides = nullptr,
+                     android_namespace_t* driver_namespace = nullptr) {
+  void* library = nullptr;
+  if (driver_namespace != nullptr) {
+    // MaliDisplay loads the shim with android_dlopen_ext into the driver's
+    // namespace so that its dlopen of the mapper impl binds to the instance
+    // libGLES uses. The probe has to do the same or it tests a different
+    // layout than recovery.
+    android_dlextinfo info{};
+    info.flags = ANDROID_DLEXT_USE_NAMESPACE;
+    info.library_namespace = driver_namespace;
+    library = android_dlopen_ext(shim_path, RTLD_NOW, &info);
+  } else {
+    library = dlopen(shim_path, RTLD_NOW);
+  }
   if (library == nullptr) {
     printf("shim    : dlopen failed: %s\n", dlerror());
     return false;
@@ -1164,7 +1177,10 @@ int RunEglProbe(const char* driver_path, const char* shim_path, uint32_t width,
   buffer_handle_t buffers[2] = {nullptr, nullptr};
   uint32_t strides[2] = {0, 0};
   gralloc1_device_t* allocator = nullptr;
-  if (!AllocateScanout(shim_path, width, height, buffers, 2, &allocator, strides)) return 1;
+  if (!AllocateScanout(shim_path, width, height, buffers, 2, &allocator, strides,
+                       driver_namespace)) {
+    return 1;
+  }
 
   GLuint textures[2] = {};
   GLuint framebuffers[2] = {};

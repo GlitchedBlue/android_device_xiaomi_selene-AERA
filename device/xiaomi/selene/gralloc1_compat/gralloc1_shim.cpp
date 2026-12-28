@@ -348,6 +348,123 @@ void FreeBuffer(void* handle) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Mapper pool registration
+// ---------------------------------------------------------------------------
+// libGLES_mali's eglCreateImageKHR(EGL_NATIVE_BUFFER_ANDROID) skips
+// IMapper::importBuffer and hands the raw gralloc handle straight to
+// IMapper::get(). Arm's GrallocMapper::get only knows handles that
+// importBuffer added to the process-wide RegisteredHandlePool, and buffers
+// allocated directly through mali_gralloc (the path this shim takes) never
+// went through importBuffer. Without an entry the lookup logs "has not been
+// registered with Gralloc" and eglCreateImageKHR returns EGL_BAD_ALLOC
+// (0x300c).
+//
+// The mapper implementation exports its pool pointer and the pool's add/remove
+// methods, so the shim registers every handle it allocates and removes it on
+// release. This only works when the shim and libGLES live in the same linker
+// namespace: MaliDisplay loads the shim with android_dlopen_ext into the same
+// "aera_mali" namespace as the driver, so the dlopen below returns the mapper
+// instance libGLES already queried instead of loading a second copy.
+constexpr const char* kMapperName =
+    "android.hardware.graphics.mapper@4.0-impl-mediatek.so";
+constexpr const char* kMapperAlias =
+    "android.hardware.graphics.mapper@4.0-impl.so";
+constexpr const char* kPoolSymbol = "gRegisteredHandles";
+constexpr const char* kPoolAddSymbol =
+    "_ZN20RegisteredHandlePool3addEPK13native_handle";
+constexpr const char* kPoolRemoveSymbol =
+    "_ZN20RegisteredHandlePool6removeEPv";
+
+using PoolAddFn = bool (*)(void*, const native_handle_t*);
+using PoolRemoveFn = void (*)(void*, void*);
+
+struct MapperPool {
+  bool attempted;
+  void* library;
+  void* pool;
+  PoolAddFn add;
+  PoolRemoveFn remove;
+};
+
+MapperPool g_mapper_pool;
+
+void EnsureMapperPool() {
+  if (g_mapper_pool.attempted) return;
+  g_mapper_pool.attempted = true;
+
+  void* library = nullptr;
+  char path[512];
+  // Bind to the mapper instance libGLES will query. RTLD_NOLOAD only returns
+  // a handle if the same file is already mapped in this namespace; otherwise
+  // load it once here so libGLES later reuses this instance.
+  for (const char* directory : kImplDirs) {
+    snprintf(path, sizeof(path), "%s/%s", directory, kMapperName);
+    library = dlopen(path, RTLD_NOW | RTLD_NOLOAD);
+    if (library != nullptr) {
+      Log("mapper pool: using already loaded %s", path);
+      break;
+    }
+  }
+  if (library == nullptr) {
+    for (const char* directory : kImplDirs) {
+      snprintf(path, sizeof(path), "%s/%s", directory, kMapperName);
+      library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+      if (library != nullptr) {
+        Log("mapper pool: loaded %s", path);
+        break;
+      }
+    }
+  }
+  if (library == nullptr) {
+    library = dlopen(kMapperAlias, RTLD_NOW | RTLD_NOLOAD);
+    if (library == nullptr) library = dlopen(kMapperAlias, RTLD_NOW | RTLD_LOCAL);
+    if (library != nullptr) Log("mapper pool: loaded %s", kMapperAlias);
+  }
+  if (library == nullptr) {
+    const char* error = dlerror();
+    Log("mapper pool: mapper impl unavailable: %s",
+        error != nullptr ? error : "(no error)");
+    return;
+  }
+
+  g_mapper_pool.library = library;
+  auto* slot = reinterpret_cast<void**>(dlsym(library, kPoolSymbol));
+  g_mapper_pool.add = reinterpret_cast<PoolAddFn>(dlsym(library, kPoolAddSymbol));
+  g_mapper_pool.remove =
+      reinterpret_cast<PoolRemoveFn>(dlsym(library, kPoolRemoveSymbol));
+  if (slot == nullptr || *slot == nullptr || g_mapper_pool.add == nullptr) {
+    Log("mapper pool: symbols missing slot=%p pool=%p add=%d remove=%d",
+        static_cast<void*>(slot), slot != nullptr ? *slot : nullptr,
+        g_mapper_pool.add != nullptr ? 1 : 0,
+        g_mapper_pool.remove != nullptr ? 1 : 0);
+    g_mapper_pool.add = nullptr;
+    g_mapper_pool.remove = nullptr;
+    return;
+  }
+  g_mapper_pool.pool = *slot;
+  Log("mapper pool: ready lib=%p pool=%p", library, g_mapper_pool.pool);
+}
+
+void RegisterWithMapper(void* handle) {
+  EnsureMapperPool();
+  if (handle == nullptr || g_mapper_pool.pool == nullptr ||
+      g_mapper_pool.add == nullptr) {
+    return;
+  }
+  const bool added = g_mapper_pool.add(
+      g_mapper_pool.pool, static_cast<const native_handle_t*>(handle));
+  Log("mapper pool: add %p -> %d", handle, added ? 1 : 0);
+}
+
+void UnregisterFromMapper(void* handle) {
+  if (handle == nullptr || g_mapper_pool.pool == nullptr ||
+      g_mapper_pool.remove == nullptr) {
+    return;
+  }
+  g_mapper_pool.remove(g_mapper_pool.pool, handle);
+}
+
 // Try one (format_type, layer_count) combination on a real allocation. Returns
 // true on success and fills in the resulting stride.
 bool TryAllocate(const Descriptor& source, void** handle, uint32_t* stride,
@@ -634,6 +751,7 @@ gralloc1_error_t Allocate(gralloc1_device_t*, uint32_t count,
     buffer->used = true;
     buffer->handle = handle;
     buffer->stride = stride;
+    RegisterWithMapper(handle);
     Log("allocated %p stride=%u", handle, stride);
     buffers[i] = static_cast<const native_handle_t*>(handle);
   }
@@ -656,8 +774,10 @@ void Release(gralloc1_device_t*, buffer_handle_t handle) {
     buffer->handle = nullptr;
   }
   if (!EnsureAllocator()) return;
-  Log("freeing %p", const_cast<void*>(static_cast<const void*>(handle)));
-  FreeBuffer(const_cast<void*>(static_cast<const void*>(handle)));
+  void* raw = const_cast<void*>(static_cast<const void*>(handle));
+  UnregisterFromMapper(raw);
+  Log("freeing %p", raw);
+  FreeBuffer(raw);
 }
 
 gralloc1_function_pointer_t GetFunction(gralloc1_device_t*, int32_t descriptor) {
