@@ -863,6 +863,59 @@ EGLImageKHR TryDmaBufImport(PFNEGLCREATEIMAGEKHRPROC create_image,
                       attributes);
 }
 
+void DumpExtensionHooks(void* driver, EGLDisplay display,
+                        PFNEGLGETPROCADDRESSPROC get_proc_address,
+                        PFNEGLGETERRORPROC get_error) {
+  Dl_info info{};
+  if (dladdr(reinterpret_cast<void*>(get_proc_address), &info) == 0) {
+    printf("hooks   : dladdr failed\n");
+    return;
+  }
+  const uintptr_t base = reinterpret_cast<uintptr_t>(info.dli_fbase);
+  auto* head = reinterpret_cast<void**>(base + 0x25918a0);
+  printf("hooks   : base=%p head=%p\n", reinterpret_cast<void*>(base),
+         static_cast<void*>(*head));
+  int n = 0;
+  for (void* node = *head; node != nullptr && n < 64;
+       node = *reinterpret_cast<void**>(node)) {
+    auto* p = static_cast<uint8_t*>(node);
+    const int type = *reinterpret_cast<int*>(p - 0x28);
+    const uint32_t flags = *reinterpret_cast<uint32_t*>(p - 0x20);
+    auto* fn = *reinterpret_cast<void**>(p - 0x18);
+    auto* data = *reinterpret_cast<void**>(p - 0x10);
+    printf("hooks   : [%d] type=%d flags=%#x fn=base+%#lx data=%p\n", n, type,
+           flags, reinterpret_cast<uintptr_t>(fn) - base, data);
+    ++n;
+  }
+  void* proc_create = reinterpret_cast<void*>(get_proc_address("eglCreateImageKHR"));
+  void* sym_create = dlsym(driver, "eglCreateImageKHR");
+  printf("hooks   : eglCreateImageKHR dlsym=%p proc=%p (base+%#lx / base+%#lx)\n",
+         sym_create, proc_create,
+         reinterpret_cast<uintptr_t>(sym_create) - base,
+         reinterpret_cast<uintptr_t>(proc_create) - base);
+  using QueryDmaBufFormats = EGLBoolean (*)(EGLDisplay, EGLint, EGLint*, EGLint*);
+  auto query_formats = reinterpret_cast<QueryDmaBufFormats>(
+      dlsym(driver, "eglQueryDmaBufFormatsEXT"));
+  if (query_formats != nullptr) {
+    EGLint count = 0;
+    const EGLBoolean ok = query_formats(display, 0, nullptr, &count);
+    printf("dmabuf  : count ok=%d count=%d err=%#x\n", ok, count, get_error());
+    if (count > 0 && count < 128) {
+      EGLint formats[128] = {};
+      EGLint got = 0;
+      query_formats(display, count, formats, &got);
+      for (int i = 0; i < got; ++i) {
+        char name[5] = {};
+        for (int b = 0; b < 4; ++b)
+          name[b] = static_cast<char>((formats[i] >> (8 * b)) & 0xff);
+        printf("dmabuf  : %#010x '%s'\n", formats[i], name);
+      }
+    }
+  } else {
+    printf("dmabuf  : eglQueryDmaBufFormatsEXT missing\n");
+  }
+}
+
 struct DmaBufFormat {
   uint32_t fourcc;
   const char* name;
@@ -971,6 +1024,7 @@ int RunEglProbe(const char* driver_path, const char* shim_path, uint32_t width,
     return 1;
   }
 
+  DumpExtensionHooks(driver, display, get_proc_address, get_error);
   const char* egl_extensions = query_string(display, EGL_EXTENSIONS);
   printf("egl     : extensions %s\n",
          egl_extensions == nullptr ? "(null)" : egl_extensions);
