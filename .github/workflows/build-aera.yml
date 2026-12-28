@@ -648,6 +648,16 @@ jobs:
           ls -l prebuilt/
           ./prebuilt/assemble-kernel.sh
 
+      # The separate 4.14 image (boot-4.14.img) pairs the same AERA ramdisk
+      # with the LittleSpammyMailman 4.14.357 kernel (in-tree gen4m WLAN,
+      # kbase that initialises the stock r32p1 userspace). Stored split for
+      # the same 8 MB blob limit as the 4.19 prebuilt.
+      - name: Assemble 4.14 kernel prebuilt
+        run: |
+          cd "${WORKDIR}/${DEVICE_PATH}"
+          ls -l prebuilt-414/
+          ./prebuilt-414/assemble-kernel.sh
+
       # GOGC/GOMEMLIMIT/GOMAXPROCS bound Soong's Go heap.
       #
       # 40 / 11GiB / 2 is the combination from run #7, the only build that has
@@ -1299,6 +1309,45 @@ jobs:
           print("twrpfastboot stripped from shipped boot images")
           PY
 
+      # The 4.14 lane: the same AERA ramdisk on the 4.14.357 kernel with the
+      # stock MIUI 14 device tree (no recovery DTBO, stock load addresses and
+      # cmdline). boot.img (4.19) stays untouched; this is a separate asset for
+      # phones whose vendor/system is the stock 4.14 ROM.
+      - name: Build the 4.14 image
+        if: success()
+        run: |
+          cd "${WORKDIR}"
+          boot="out/target/product/${DEVICE}/boot.img"
+          if [ ! -f "$boot" ]; then
+            echo "no boot.img (target ${BUILD_TARGET}); skipping boot-4.14.img"
+            exit 0
+          fi
+          python3 "${GITHUB_WORKSPACE}/src/tools/build-414-boot.py" \
+            --aera "$boot" \
+            --kernel "${DEVICE_PATH}/prebuilt-414/Image.gz" \
+            --dtb "${DEVICE_PATH}/prebuilt-414/dtb.img" \
+            --out "out/target/product/${DEVICE}/boot-4.14.img" \
+            --pad 67108864
+          ls -l "out/target/product/${DEVICE}/boot-4.14.img"
+          sha256sum "out/target/product/${DEVICE}/boot-4.14.img"
+          python3 - <<'PY'
+          import struct
+          p = "out/target/product/selene/boot-4.14.img"
+          d = open(p, "rb").read()
+          assert len(d) == 67108864, len(d)
+          assert d[:8] == b"ANDROID!"
+          ks, _, rs, _, _, _, _, pg, hv, osv = struct.unpack_from("<10I", d, 8)
+          dtbo_size = struct.unpack_from("<I", d, 1632)[0]
+          dtbo_off = struct.unpack_from("<Q", d, 1636)[0]
+          dtb_size = struct.unpack_from("<I", d, 1648)[0]
+          assert hv == 2 and dtbo_size == 0 and dtbo_off == 0, (hv, dtbo_size, dtbo_off)
+          assert dtb_size == 137447, dtb_size
+          assert b"twrpfastboot" not in d[64:576]
+          assert b"twrpfastboot" not in d[608:1632]
+          print("boot-4.14.img ok: kernel=%d ramdisk=%d dtb=%d os_version=%d"
+                % (ks, rs, dtb_size, osv))
+          PY
+
       # ---------------------------------------------------------------------
       # Artifacts
       # ---------------------------------------------------------------------
@@ -1314,6 +1363,7 @@ jobs:
             "out/target/product/${DEVICE}/AERA-R"*.img \
             "out/target/product/${DEVICE}/AERA-R"*.zip \
             "out/target/product/${DEVICE}/boot.img" \
+            "out/target/product/${DEVICE}/boot-4.14.img" \
             "out/target/product/${DEVICE}/recovery.img" \
             "out/target/product/${DEVICE}/vendor_boot.img"; do
             [ -f "$f" ] && cp -f "$f" "${GITHUB_WORKSPACE}/artifacts/"

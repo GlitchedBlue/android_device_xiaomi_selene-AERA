@@ -116,7 +116,9 @@ def build(h, kernel, ramdisk, dtbo, dtb, cmdline=None):
         digest.update(blob)
     header[576:608] = digest.digest().ljust(32, b"\x00")
     struct.pack_into("<I", header, 1632, len(dtbo))
-    struct.pack_into("<Q", header, 1636, dtbo_offset)
+    # No recovery DTBO means no offset: the stock selene header has 0 here,
+    # and a stale non-zero offset with size 0 trips strict bootloaders.
+    struct.pack_into("<Q", header, 1636, dtbo_offset if dtbo else 0)
     struct.pack_into("<I", header, 1644, HDR_V2_SIZE)
     struct.pack_into("<I", header, 1648, len(dtb))
     struct.pack_into("<Q", header, 1652, h["dtb_addr"])
