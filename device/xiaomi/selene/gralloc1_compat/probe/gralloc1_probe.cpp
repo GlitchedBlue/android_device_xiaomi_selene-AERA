@@ -81,8 +81,11 @@ namespace {
 const uint64_t kProducerUsage = GRALLOC1_PRODUCER_USAGE_GPU_RENDER_TARGET |
                                 GRALLOC1_PRODUCER_USAGE_CPU_WRITE_OFTEN |
                                 GRALLOC1_PRODUCER_USAGE_CPU_READ_OFTEN;
+// CLIENT_TARGET (1<<12) is deliberately absent: on this vendor allocator it
+// selects ION heap 11 (MULTIMEDIA_SEC), which the custom 4.14 kernel does not
+// register, so ion_alloc_fd fails ENODEV and EGL_BAD_PARAMETER follows. With
+// it cleared the allocator picks heap 10 (ion_mm_heap), a normal dma-buf.
 const uint64_t kConsumerUsage = GRALLOC1_CONSUMER_USAGE_HWCOMPOSER |
-                                GRALLOC1_CONSUMER_USAGE_CLIENT_TARGET |
                                 GRALLOC1_CONSUMER_USAGE_CPU_READ_OFTEN;
 
 // The shim writes its probe attempts here (it has no liblog on purpose).
@@ -1281,6 +1284,54 @@ int RunEglProbe(const char* driver_path, const char* shim_path, uint32_t width,
   return failures == 0 ? 0 : 1;
 }
 
+// --ns: reproduce MaliDisplay::OpenDriver()'s private namespace and try the
+// same android_dlopen_ext calls Initialize() makes, printing dlerror() for each.
+// The recovery image only logs "display HAL loading failed", so this is the
+// only way to see which library the linker rejected and why.
+int RunNamespaceProbe(const char* gralloc_path, const char* composer_path) {
+  void* linker = dlopen("/system/lib64/libdl_android.so", RTLD_NOW);
+  if (linker == nullptr) {
+    printf("linker  : dlopen failed: %s\n", dlerror());
+    return 1;
+  }
+  using CreateNamespace = android_namespace_t* (*)(const char*, const char*,
+      const char*, uint64_t, const char*, android_namespace_t*);
+  using LinkNamespace = bool (*)(android_namespace_t*, android_namespace_t*,
+                                 const char*);
+  auto create_namespace = reinterpret_cast<CreateNamespace>(
+      dlsym(linker, "android_create_namespace"));
+  auto link_namespaces = reinterpret_cast<LinkNamespace>(
+      dlsym(linker, "android_link_namespaces"));
+  if (create_namespace == nullptr || link_namespaces == nullptr) {
+    printf("linker  : namespace API missing\n");
+    return 1;
+  }
+  android_namespace_t* ns = create_namespace(
+      "aera_mali", "/gpu/lib64", "/gpu/lib64", 1,
+      "/gpu:/gpu/stock-vendor:/gpu/stock-system:/gpu-rescue:/vendor", nullptr);
+  printf("ns      : %p\n", static_cast<void*>(ns));
+  if (ns == nullptr) return 1;
+  printf("ns      : link -> %s\n", link_namespaces(ns, nullptr,
+         "libc.so:libm.so:libdl.so") ? "true" : "false");
+  android_dlextinfo info{};
+  info.flags = ANDROID_DLEXT_USE_NAMESPACE;
+  info.library_namespace = ns;
+  auto load = [&](const char* label, const char* path) -> void* {
+    dlerror();
+    void* handle = android_dlopen_ext(path, RTLD_NOW, &info);
+    printf("ns load : %-10s %s -> %p %s\n", label, path,
+           handle, handle ? "" : dlerror());
+    return handle;
+  };
+  load("driver", "/gpu/stock-vendor/lib64/egl/libGLES_mali.so");
+  load("gralloc", gralloc_path);
+  load("composer", composer_path);
+  load("composer2", "/gpu/lib64/hw/hwcomposer.mt6768.so");
+  load("alloc4", "/gpu/stock-vendor/lib64/hw/android.hardware.graphics.allocator@4.0-impl-mediatek.so");
+  load("mapper4", "/gpu/stock-vendor/lib64/hw/android.hardware.graphics.mapper@4.0-impl-mediatek.so");
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1362,6 +1413,20 @@ int main(int argc, char** argv) {
       ++positional;
     }
     return RunEglProbe(driver_path, shim_path, width, height, use_native, matrix);
+  }
+
+  if (argc > 1 && strcmp(argv[1], "--ns") == 0) {
+    const char* gralloc_path = "/gpu/lib64/hw/gralloc.mt6768.so";
+    const char* composer_path =
+        "/gpu/stock-vendor/lib64/hw/hwcomposer.mt6768.so";
+    int positional = 0;
+    for (int i = 2; i < argc; ++i) {
+      if (strncmp(argv[i], "--", 2) == 0) continue;
+      if (positional == 0) gralloc_path = argv[i];
+      else if (positional == 1) composer_path = argv[i];
+      ++positional;
+    }
+    return RunNamespaceProbe(gralloc_path, composer_path);
   }
 
   if (argc > 1 && strcmp(argv[1], "--hotplug") == 0) {
