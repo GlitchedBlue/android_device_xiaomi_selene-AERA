@@ -37,6 +37,9 @@
 //   LD_LIBRARY_PATH=/gpu/lib64:/vendor/lib64:/system/lib64 \
 //     /data/local/tmp/gralloc1-probe --egl [libGLES_mali.so] [gralloc.so] [w] [h]
 //
+//   LD_LIBRARY_PATH=/gpu/lib64:/vendor/lib64:/system/lib64 \
+//     /data/local/tmp/gralloc1-probe --blit [libGLES_mali.so] [gralloc.so] [hwcomposer.so] [w] [h]
+//
 // The second form is the crash-loop test: it opens and closes the vendor HWC2
 // module without recovery being involved. The third registers the hotplug
 // callback, waits for it, and asks the composer about displays 0..3, which is
@@ -61,6 +64,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -1398,6 +1402,373 @@ int RunEglProbe(const char* driver_path, const char* shim_path, uint32_t width,
   return failures == 0 ? 0 : 1;
 }
 
+// ---------------------------------------------------------------------------
+// --blit: EGL offscreen render, CPU readback, blit into the scanout dma-buf
+// ---------------------------------------------------------------------------
+// On the custom 4.14 kernel Mali cannot import the scanout buffer as an
+// EGLImage (--egl fails with 0x300c for every fourcc, and native-buffer import
+// dies in the mapper metadata path), so the 4.14 backend renders into an
+// ordinary offscreen texture, reads it back with glReadPixels and copies it
+// (flipping rows) into the mmap'd scanout dma-buf, then presents that through
+// HWC2. This mode runs exactly that sequence in one process and checks the
+// bytes that land in the scanout buffer, including the vertical orientation.
+struct DmaBufSyncCompat {
+  uint64_t flags;
+};
+constexpr unsigned long kDmaBufIoctlSync = 0x40086200UL;  // _IOW('b', 0, struct dma_buf_sync)
+constexpr uint64_t kDmaBufSyncStart = 0;
+constexpr uint64_t kDmaBufSyncEnd = 1;
+constexpr uint64_t kDmaBufSyncWrite = 2;
+
+void PrintPixel(const char* label, int frame, const uint8_t* p) {
+  printf("frame %d : %s=%u,%u,%u,%u", frame, label, p[0], p[1], p[2], p[3]);
+}
+
+int RunBlitProbe(const char* driver_path, const char* shim_path, const char* hwc_path,
+                 uint32_t width, uint32_t height) {
+  printf("blit    : driver %s\nblit    : shim %s\nblit    : hwc %s\nblit    : %ux%u\n",
+         driver_path, shim_path, hwc_path, width, height);
+  void* linker = dlopen("/system/lib64/libdl_android.so", RTLD_NOW);
+  if (linker == nullptr) {
+    printf("linker  : dlopen failed: %s\n", dlerror());
+    return 1;
+  }
+  using CreateNamespace = android_namespace_t* (*)(const char*, const char*,
+      const char*, uint64_t, const char*, android_namespace_t*);
+  using LinkNamespace = bool (*)(android_namespace_t*, android_namespace_t*,
+                                 const char*);
+  auto create_namespace = reinterpret_cast<CreateNamespace>(
+      dlsym(linker, "android_create_namespace"));
+  auto link_namespaces = reinterpret_cast<LinkNamespace>(
+      dlsym(linker, "android_link_namespaces"));
+  if (create_namespace == nullptr || link_namespaces == nullptr) {
+    printf("linker  : namespace API missing\n");
+    return 1;
+  }
+  android_namespace_t* ns = create_namespace(
+      "aera_mali", "/gpu/lib64", "/gpu/lib64", 1,
+      "/gpu:/gpu/stock-vendor:/gpu/stock-system:/gpu-rescue:/vendor", nullptr);
+  if (ns == nullptr) {
+    printf("linker  : android_create_namespace failed\n");
+    return 1;
+  }
+  if (!link_namespaces(ns, nullptr, "libc.so:libm.so:libdl.so:libdl_android.so")) {
+    printf("linker  : link_namespaces failed\n");
+    return 1;
+  }
+  android_dlextinfo info{};
+  info.flags = ANDROID_DLEXT_USE_NAMESPACE;
+  info.library_namespace = ns;
+
+  void* driver = android_dlopen_ext(driver_path, RTLD_NOW, &info);
+  if (driver == nullptr) {
+    printf("driver  : dlopen failed: %s\n", dlerror());
+    return 1;
+  }
+  PFNEGLGETDISPLAYPROC get_display = nullptr;
+  PFNEGLINITIALIZEPROC initialize = nullptr;
+  PFNEGLGETPROCADDRESSPROC get_proc_address = nullptr;
+  PFNEGLTERMINATEPROC terminate = nullptr;
+  PFNEGLGETERRORPROC get_error = nullptr;
+  if (!LoadEglSymbol(driver, "eglGetDisplay", &get_display) ||
+      !LoadEglSymbol(driver, "eglInitialize", &initialize) ||
+      !LoadEglSymbol(driver, "eglGetProcAddress", &get_proc_address) ||
+      !LoadEglSymbol(driver, "eglTerminate", &terminate) ||
+      !LoadEglSymbol(driver, "eglGetError", &get_error)) {
+    printf("egl     : bootstrap incomplete\n");
+    return 1;
+  }
+  EGLDisplay display = get_display(EGL_DEFAULT_DISPLAY);
+  EGLint major = 0, minor = 0;
+  if (display == EGL_NO_DISPLAY || !initialize(display, &major, &minor)) {
+    printf("egl     : eglInitialize failed: %#x\n", get_error());
+    return 1;
+  }
+  PFNEGLCHOOSECONFIGPROC choose_config = nullptr;
+  PFNEGLCREATEPBUFFERSURFACEPROC create_pbuffer = nullptr;
+  PFNEGLCREATECONTEXTPROC create_context = nullptr;
+  PFNEGLMAKECURRENTPROC make_current = nullptr;
+  PFNEGLBINDAPIPROC bind_api = nullptr;
+  if (!LoadEglSymbol(driver, "eglChooseConfig", &choose_config) ||
+      !LoadEglSymbol(driver, "eglCreatePbufferSurface", &create_pbuffer) ||
+      !LoadEglSymbol(driver, "eglCreateContext", &create_context) ||
+      !LoadEglSymbol(driver, "eglMakeCurrent", &make_current) ||
+      !LoadEglSymbol(driver, "eglBindAPI", &bind_api) || !bind_api(EGL_OPENGL_ES_API)) {
+    printf("egl     : entry points incomplete\n");
+    return 1;
+  }
+  const EGLint config_attributes[] = {
+      EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+      EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8, EGL_NONE,
+  };
+  EGLConfig config = nullptr;
+  EGLint config_count = 0;
+  if (!choose_config(display, config_attributes, &config, 1, &config_count) ||
+      config_count != 1) {
+    printf("egl     : no pbuffer config: %#x\n", get_error());
+    return 1;
+  }
+  const EGLint surface_attributes[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
+  const EGLint context_attributes[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+  EGLSurface surface = create_pbuffer(display, config, surface_attributes);
+  EGLContext context = create_context(display, config, EGL_NO_CONTEXT, context_attributes);
+  if (surface == EGL_NO_SURFACE || context == EGL_NO_CONTEXT ||
+      !make_current(display, surface, surface, context)) {
+    printf("egl     : context creation failed: %#x\n", get_error());
+    return 1;
+  }
+
+  PFNGLGETSTRINGPROC gl_get_string = nullptr;
+  PFNGLGETERRORPROC gl_get_error = nullptr;
+  PFNGLGENTEXTURESPROC gl_gen_textures = nullptr;
+  PFNGLBINDTEXTUREPROC gl_bind_texture = nullptr;
+  PFNGLTEXPARAMETERIPROC gl_tex_parameteri = nullptr;
+  PFNGLTEXIMAGE2DPROC gl_tex_image_2d = nullptr;
+  PFNGLGENFRAMEBUFFERSPROC gl_gen_framebuffers = nullptr;
+  PFNGLBINDFRAMEBUFFERPROC gl_bind_framebuffer = nullptr;
+  PFNGLFRAMEBUFFERTEXTURE2DPROC gl_framebuffer_texture2d = nullptr;
+  PFNGLCHECKFRAMEBUFFERSTATUSPROC gl_check_framebuffer_status = nullptr;
+  PFNGLVIEWPORTPROC gl_viewport = nullptr;
+  PFNGLDISABLEPROC gl_disable = nullptr;
+  PFNGLENABLEPROC gl_enable = nullptr;
+  PFNGLCLEARCOLORPROC gl_clear_color = nullptr;
+  PFNGLCLEARPROC gl_clear = nullptr;
+  PFNGLSCISSORPROC gl_scissor = nullptr;
+  PFNGLFINISHPROC gl_finish = nullptr;
+  PFNGLPIXELSTOREIPROC gl_pixel_storei = nullptr;
+  PFNGLREADPIXELSPROC gl_read_pixels = nullptr;
+  if (!LoadGlSymbol(driver, get_proc_address, "glGetString", &gl_get_string) ||
+      !LoadGlSymbol(driver, get_proc_address, "glGetError", &gl_get_error) ||
+      !LoadGlSymbol(driver, get_proc_address, "glGenTextures", &gl_gen_textures) ||
+      !LoadGlSymbol(driver, get_proc_address, "glBindTexture", &gl_bind_texture) ||
+      !LoadGlSymbol(driver, get_proc_address, "glTexParameteri", &gl_tex_parameteri) ||
+      !LoadGlSymbol(driver, get_proc_address, "glTexImage2D", &gl_tex_image_2d) ||
+      !LoadGlSymbol(driver, get_proc_address, "glGenFramebuffers", &gl_gen_framebuffers) ||
+      !LoadGlSymbol(driver, get_proc_address, "glBindFramebuffer", &gl_bind_framebuffer) ||
+      !LoadGlSymbol(driver, get_proc_address, "glFramebufferTexture2D",
+                    &gl_framebuffer_texture2d) ||
+      !LoadGlSymbol(driver, get_proc_address, "glCheckFramebufferStatus",
+                    &gl_check_framebuffer_status) ||
+      !LoadGlSymbol(driver, get_proc_address, "glViewport", &gl_viewport) ||
+      !LoadGlSymbol(driver, get_proc_address, "glDisable", &gl_disable) ||
+      !LoadGlSymbol(driver, get_proc_address, "glEnable", &gl_enable) ||
+      !LoadGlSymbol(driver, get_proc_address, "glClearColor", &gl_clear_color) ||
+      !LoadGlSymbol(driver, get_proc_address, "glClear", &gl_clear) ||
+      !LoadGlSymbol(driver, get_proc_address, "glScissor", &gl_scissor) ||
+      !LoadGlSymbol(driver, get_proc_address, "glFinish", &gl_finish) ||
+      !LoadGlSymbol(driver, get_proc_address, "glPixelStorei", &gl_pixel_storei) ||
+      !LoadGlSymbol(driver, get_proc_address, "glReadPixels", &gl_read_pixels)) {
+    printf("gles    : entry points incomplete\n");
+    return 1;
+  }
+  printf("gles    : renderer %s\n",
+         reinterpret_cast<const char*>(gl_get_string(GL_RENDERER)));
+
+  // 1. Offscreen render target: the same shape as the LVGL canvas, but we own
+  //    the texture so no EGLImage is involved.
+  GLuint texture = 0, framebuffer = 0;
+  gl_gen_textures(1, &texture);
+  gl_gen_framebuffers(1, &framebuffer);
+  gl_bind_texture(GL_TEXTURE_2D, texture);
+  gl_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  gl_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  gl_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  gl_tex_parameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  gl_tex_image_2d(GL_TEXTURE_2D, 0, GL_RGBA, static_cast<GLsizei>(width),
+                  static_cast<GLsizei>(height), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  gl_bind_framebuffer(GL_FRAMEBUFFER, framebuffer);
+  gl_framebuffer_texture2d(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+  const GLenum status = gl_check_framebuffer_status(GL_FRAMEBUFFER);
+  printf("blit    : offscreen fbo %#x%s error %#x\n", status,
+         status == GL_FRAMEBUFFER_COMPLETE ? " (complete)" : " (INCOMPLETE)",
+         gl_get_error());
+  if (status != GL_FRAMEBUFFER_COMPLETE) return 1;
+
+  gl_viewport(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height));
+  gl_disable(GL_SCISSOR_TEST);
+  gl_clear_color(1.0f, 0.0f, 0.0f, 1.0f);
+  gl_clear(GL_COLOR_BUFFER_BIT);
+  // GL's origin is bottom-left: green fills GL rows 0..height/2-1, i.e. the
+  // bottom half of the image. After the readback flip the scanout's top half
+  // must be red and its bottom half green.
+  gl_enable(GL_SCISSOR_TEST);
+  gl_scissor(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height / 2));
+  gl_clear_color(0.0f, 1.0f, 0.0f, 1.0f);
+  gl_clear(GL_COLOR_BUFFER_BIT);
+  gl_disable(GL_SCISSOR_TEST);
+  gl_finish();
+  printf("blit    : rendered, gl error %#x\n", gl_get_error());
+
+  // 2. Readback.
+  const size_t row_bytes = static_cast<size_t>(width) * 4;
+  const size_t pixels_size = row_bytes * height;
+  uint8_t* pixels = static_cast<uint8_t*>(malloc(pixels_size));
+  if (pixels == nullptr) {
+    printf("blit    : out of memory for %zu bytes\n", pixels_size);
+    return 1;
+  }
+  gl_pixel_storei(GL_PACK_ALIGNMENT, 4);
+  gl_read_pixels(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height),
+                 GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+  const GLenum read_error = gl_get_error();
+  const uint8_t* gl_top = pixels + (height - 100) * row_bytes + (width / 2) * 4;
+  const uint8_t* gl_bottom = pixels + 100 * row_bytes + (width / 2) * 4;
+  printf("blit    : glReadPixels error %#x gl_top(row %u)=%u,%u,%u,%u gl_bottom(row 100)=%u,%u,%u,%u\n",
+         read_error, height - 100, gl_top[0], gl_top[1], gl_top[2], gl_top[3],
+         gl_bottom[0], gl_bottom[1], gl_bottom[2], gl_bottom[3]);
+  int failures = 0;
+  if (read_error != GL_NO_ERROR || gl_top[0] != 255 || gl_top[1] != 0 ||
+      gl_bottom[0] != 0 || gl_bottom[1] != 255) {
+    printf("blit    : readback pattern mismatch\n");
+    ++failures;
+  }
+
+  // 3. Scanout buffers from the shim, in the same namespace as the driver.
+  buffer_handle_t buffers[2] = {nullptr, nullptr};
+  uint32_t strides[2] = {0, 0};
+  gralloc1_device_t* allocator = nullptr;
+  if (!AllocateScanout(shim_path, width, height, buffers, 2, &allocator, strides, ns))
+    return 1;
+
+  // 4. HWC2, also in the driver namespace like MaliDisplay::Impl::Load().
+  void* hwc_library = android_dlopen_ext(hwc_path, RTLD_NOW, &info);
+  if (hwc_library == nullptr) {
+    printf("hwc     : dlopen failed: %s\n", dlerror());
+    return 1;
+  }
+  auto* module = static_cast<hw_module_t*>(dlsym(hwc_library, HAL_MODULE_INFO_SYM_AS_STR));
+  hw_device_t* base = nullptr;
+  if (module == nullptr || module->methods == nullptr || module->methods->open == nullptr ||
+      module->methods->open(module, "composer", &base) != 0 || base == nullptr) {
+    printf("hwc     : open failed\n");
+    return 1;
+  }
+  auto* device = reinterpret_cast<hwc2_device_t*>(base);
+#define BLIT_COMPOSER(type, name)                                              \
+  auto name = reinterpret_cast<type>(device->getFunction(device, HWC2_FUNCTION_##name)); \
+  if (name == nullptr) {                                                       \
+    printf("no HWC2 function %s\n", #name);                                     \
+    return 1;                                                                  \
+  }
+  BLIT_COMPOSER(HWC2_PFN_REGISTER_CALLBACK, REGISTER_CALLBACK);
+  BLIT_COMPOSER(HWC2_PFN_SET_POWER_MODE, SET_POWER_MODE);
+  BLIT_COMPOSER(HWC2_PFN_CREATE_LAYER, CREATE_LAYER);
+  BLIT_COMPOSER(HWC2_PFN_SET_LAYER_COMPOSITION_TYPE, SET_LAYER_COMPOSITION_TYPE);
+  BLIT_COMPOSER(HWC2_PFN_SET_LAYER_DISPLAY_FRAME, SET_LAYER_DISPLAY_FRAME);
+  BLIT_COMPOSER(HWC2_PFN_SET_LAYER_SOURCE_CROP, SET_LAYER_SOURCE_CROP);
+  BLIT_COMPOSER(HWC2_PFN_SET_LAYER_BLEND_MODE, SET_LAYER_BLEND_MODE);
+  BLIT_COMPOSER(HWC2_PFN_SET_LAYER_PLANE_ALPHA, SET_LAYER_PLANE_ALPHA);
+  BLIT_COMPOSER(HWC2_PFN_SET_CLIENT_TARGET, SET_CLIENT_TARGET);
+  BLIT_COMPOSER(HWC2_PFN_VALIDATE_DISPLAY, VALIDATE_DISPLAY);
+  BLIT_COMPOSER(HWC2_PFN_ACCEPT_DISPLAY_CHANGES, ACCEPT_DISPLAY_CHANGES);
+  BLIT_COMPOSER(HWC2_PFN_PRESENT_DISPLAY, PRESENT_DISPLAY);
+  BLIT_COMPOSER(HWC2_PFN_GET_RELEASE_FENCES, GET_RELEASE_FENCES);
+#undef BLIT_COMPOSER
+
+  __atomic_store_n(&g_hotplug_connected, 0, __ATOMIC_SEQ_CST);
+  if (REGISTER_CALLBACK(device, HWC2_CALLBACK_VSYNC, nullptr,
+                        reinterpret_cast<hwc2_function_pointer_t>(VsyncCallback)) ||
+      REGISTER_CALLBACK(device, HWC2_CALLBACK_REFRESH, nullptr,
+                        reinterpret_cast<hwc2_function_pointer_t>(RefreshCallback)) ||
+      REGISTER_CALLBACK(device, HWC2_CALLBACK_HOTPLUG, nullptr,
+                        reinterpret_cast<hwc2_function_pointer_t>(HotplugCallback))) {
+    printf("hwc     : callback registration failed\n");
+    return 1;
+  }
+  for (int waited = 0; waited < 3000 &&
+                       !__atomic_load_n(&g_hotplug_connected, __ATOMIC_SEQ_CST); ++waited) {
+    usleep(10000);
+  }
+  if (!__atomic_load_n(&g_hotplug_connected, __ATOMIC_SEQ_CST)) {
+    printf("hwc     : display not connected after registration\n");
+    return 1;
+  }
+  const hwc2_display_t display_id = __atomic_load_n(&g_hotplug_display, __ATOMIC_SEQ_CST);
+  printf("hwc     : display %llu connected\n", static_cast<unsigned long long>(display_id));
+  printf("hwc     : power -> %d\n", SET_POWER_MODE(device, display_id, HWC2_POWER_MODE_ON));
+  hwc2_layer_t layer = 0;
+  const int layer_rc = CREATE_LAYER(device, display_id, &layer);
+  if (layer_rc) {
+    printf("hwc     : create layer -> %d\n", layer_rc);
+    return 1;
+  }
+  const hwc_rect_t frame{0, 0, static_cast<int32_t>(width), static_cast<int32_t>(height)};
+  const hwc_frect_t crop{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height)};
+  const int layer_setup =
+      SET_LAYER_COMPOSITION_TYPE(device, display_id, layer, HWC2_COMPOSITION_CLIENT) |
+      SET_LAYER_DISPLAY_FRAME(device, display_id, layer, frame) |
+      SET_LAYER_SOURCE_CROP(device, display_id, layer, crop) |
+      SET_LAYER_BLEND_MODE(device, display_id, layer, HWC2_BLEND_MODE_NONE) |
+      SET_LAYER_PLANE_ALPHA(device, display_id, layer, 1.0f);
+  printf("hwc     : layer %llu setup -> %d\n", static_cast<unsigned long long>(layer), layer_setup);
+
+  const hwc_region_t damage{1, &frame};
+  int previous_fence = -1;
+  for (int i = 0; i < 2; ++i) {
+    if (previous_fence >= 0) {
+      pollfd pending{previous_fence, POLLIN, 0};
+      int polled;
+      do { polled = poll(&pending, 1, 1000); } while (polled < 0 && errno == EINTR);
+      printf("frame %d : previous release fence -> %d revents=%#x\n", i, polled, pending.revents);
+      close(previous_fence);
+      previous_fence = -1;
+    }
+    const int fd = buffers[i]->data[1];
+    const size_t length = static_cast<size_t>(strides[i]) * 4 * height;
+    uint8_t* mapped = static_cast<uint8_t*>(
+        mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+    if (mapped == MAP_FAILED) {
+      printf("frame %d : mmap fd=%d len=%zu failed: %d\n", i, fd, length, errno);
+      return 1;
+    }
+    DmaBufSyncCompat sync{kDmaBufSyncStart | kDmaBufSyncWrite};
+    const int start_rc = ioctl(fd, kDmaBufIoctlSync, &sync);
+    for (uint32_t y = 0; y < height; ++y) {
+      memcpy(mapped + static_cast<size_t>(y) * strides[i] * 4,
+             pixels + static_cast<size_t>(height - 1 - y) * row_bytes, row_bytes);
+    }
+    sync.flags = kDmaBufSyncEnd | kDmaBufSyncWrite;
+    const int end_rc = ioctl(fd, kDmaBufIoctlSync, &sync);
+    const uint8_t* top = mapped + 100 * static_cast<size_t>(strides[i]) * 4 + (width / 2) * 4;
+    const uint8_t* bottom =
+        mapped + (height - 100) * static_cast<size_t>(strides[i]) * 4 + (width / 2) * 4;
+    const bool pattern_ok = top[0] == 255 && top[1] == 0 && top[2] == 0 &&
+                            bottom[0] == 0 && bottom[1] == 255 && bottom[2] == 0;
+    printf("frame %d : fd=%d stride=%u len=%zu sync=%d/%d top(row 100)=%u,%u,%u,%u "
+           "bottom(row %u)=%u,%u,%u,%u%s\n",
+           i, fd, strides[i], length, start_rc, end_rc, top[0], top[1], top[2], top[3],
+           height - 100, bottom[0], bottom[1], bottom[2], bottom[3],
+           pattern_ok ? " ok" : " MISMATCH");
+    if (!pattern_ok) ++failures;
+    munmap(mapped, length);
+
+    const int target_rc = SET_CLIENT_TARGET(device, display_id, buffers[i], -1, 0, damage);
+    uint32_t types = 0, requests = 0;
+    int result = VALIDATE_DISPLAY(device, display_id, &types, &requests);
+    if (result == HWC2_ERROR_HAS_CHANGES)
+      result = ACCEPT_DISPLAY_CHANGES(device, display_id);
+    int fence = -1;
+    const int present_rc = PRESENT_DISPLAY(device, display_id, &fence);
+    printf("frame %d : target=%d validate=%d types=%u requests=%u present=%d fence=%d\n",
+           i, target_rc, result, types, requests, present_rc, fence);
+    if (target_rc || result || present_rc) ++failures;
+    previous_fence = fence;
+  }
+  if (previous_fence >= 0) close(previous_fence);
+  uint32_t fence_count = 0;
+  const int fences_rc = GET_RELEASE_FENCES(device, display_id, &fence_count, nullptr, nullptr);
+  printf("fences  : %d count=%u\n", fences_rc, fence_count);
+  if (fences_rc == 0 && fence_count > 0 && fence_count <= 16) {
+    hwc2_layer_t layers[16] = {};
+    int32_t fds[16] = {};
+    if (GET_RELEASE_FENCES(device, display_id, &fence_count, layers, fds) == 0)
+      for (uint32_t i = 0; i < fence_count; ++i)
+        if (fds[i] >= 0) close(fds[i]);
+  }
+  printf("blit    : %d failure(s); the composer is not unloaded\n", failures);
+  return failures == 0 ? 0 : 1;
+}
+
 // --ns: reproduce MaliDisplay::OpenDriver()'s private namespace and try the
 // same android_dlopen_ext calls Initialize() makes, printing dlerror() for each.
 // The recovery image only logs "display HAL loading failed", so this is the
@@ -1527,6 +1898,25 @@ int main(int argc, char** argv) {
       ++positional;
     }
     return RunEglProbe(driver_path, shim_path, width, height, use_native, matrix);
+  }
+
+  if (argc > 1 && strcmp(argv[1], "--blit") == 0) {
+    const char* driver_path = "/gpu/stock-vendor/lib64/egl/libGLES_mali.so";
+    const char* shim_path = "/gpu/lib64/hw/gralloc.mt6768.so";
+    const char* hwc_path = "/gpu/stock-vendor/lib64/hw/hwcomposer.mt6768.so";
+    uint32_t width = 1080;
+    uint32_t height = 2400;
+    int positional = 0;
+    for (int i = 2; i < argc; ++i) {
+      if (strncmp(argv[i], "--", 2) == 0) continue;
+      if (positional == 0) driver_path = argv[i];
+      else if (positional == 1) shim_path = argv[i];
+      else if (positional == 2) hwc_path = argv[i];
+      else if (positional == 3) width = static_cast<uint32_t>(strtoul(argv[i], nullptr, 0));
+      else if (positional == 4) height = static_cast<uint32_t>(strtoul(argv[i], nullptr, 0));
+      ++positional;
+    }
+    return RunBlitProbe(driver_path, shim_path, hwc_path, width, height);
   }
 
   if (argc > 1 && strcmp(argv[1], "--ns") == 0) {
