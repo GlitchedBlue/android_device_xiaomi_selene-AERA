@@ -53,6 +53,7 @@
 #include <android/dlext.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <malloc.h>
 #include <poll.h>
 #include <signal.h>
@@ -700,6 +701,43 @@ void CrashHandler(int signal, siginfo_t* info, void* context) {
                         info != nullptr ? info->si_addr : nullptr,
                         static_cast<unsigned long>(pc), count);
   if (length > 0) write(2, line, static_cast<size_t>(length));
+  if (context != nullptr) {
+    auto* uc = static_cast<ucontext_t*>(context);
+    length = snprintf(
+        line, sizeof(line),
+        "crash   : lr=%#llx sp=%#llx fp=%#llx x0=%#llx x1=%#llx\n",
+        static_cast<unsigned long long>(uc->uc_mcontext.regs[30]),
+        static_cast<unsigned long long>(uc->uc_mcontext.sp),
+        static_cast<unsigned long long>(uc->uc_mcontext.regs[29]),
+        static_cast<unsigned long long>(uc->uc_mcontext.regs[0]),
+        static_cast<unsigned long long>(uc->uc_mcontext.regs[1]));
+    if (length > 0) write(2, line, static_cast<size_t>(length));
+  }
+  {
+    const int fd = open("/proc/self/maps", O_RDONLY);
+    if (fd >= 0) {
+      write(2, "crash   : maps containing pc:\n", 31);
+      char buf[4096];
+      char carry[512] = {};
+      size_t carry_len = 0;
+      ssize_t got = 0;
+      while ((got = read(fd, buf, sizeof(buf))) > 0) {
+        for (ssize_t i = 0; i < got; ++i) {
+          if (carry_len < sizeof(carry) - 1) carry[carry_len++] = buf[i];
+          if (buf[i] == '\n' || carry_len == sizeof(carry) - 1) {
+            carry[carry_len] = '\0';
+            unsigned long long lo = 0, hi = 0;
+            if (sscanf(carry, "%llx-%llx", &lo, &hi) == 2 &&
+                (pc >= lo && pc < hi + 0x10000)) {
+              write(2, carry, carry_len);
+            }
+            carry_len = 0;
+          }
+        }
+      }
+      close(fd);
+    }
+  }
   for (int i = 0; i < count; ++i) {
     Dl_info dl{};
     const char* name = "?";
