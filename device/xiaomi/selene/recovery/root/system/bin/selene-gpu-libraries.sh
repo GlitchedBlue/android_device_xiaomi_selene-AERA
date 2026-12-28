@@ -89,6 +89,19 @@ for library in libGLESv1_CM.so libGLESv2.so libEGL.so; do
     ln -sf "$VENDOR/lib64/egl/libGLES_mali.so" "/gpu/lib64/$library"
 done
 
+# Android 13 keeps ICU in the com.android.i18n APEX, so stock system/lib64 has
+# no libandroidicu.so -- and the vendor libxml2 that hwcomposer pulls in needs
+# it (plus libicuuc/libicui18n). Recovery's own /system/lib64 has flattened
+# copies of all three; copy them in so the aera_mali namespace can resolve
+# libxml2's DT_NEEDED. Without this the composer fails to dlopen and AERA
+# falls back to minui rendering.
+for icu in libandroidicu.so libicuuc.so libicui18n.so; do
+    if [ ! -e "/gpu/lib64/$icu" ] && [ -f "/system/lib64/$icu" ]; then
+        cp -f "/system/lib64/$icu" "/gpu/lib64/$icu"
+        chmod 0644 "/gpu/lib64/$icu"
+    fi
+done
+
 # hw_get_module() resolves HAL modules under <search path>/hw, and the gralloc1
 # shim looks for the MediaTek allocator next to itself. Put the modules where
 # both can find them.

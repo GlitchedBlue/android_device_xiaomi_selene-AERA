@@ -279,8 +279,25 @@ __attribute__((constructor)) void ConfigureHeapTagging() {
 // ---------------------------------------------------------------------------
 // MediaTek / ARM mali_gralloc ABI
 // ---------------------------------------------------------------------------
-using AllocateFn = int (*)(Descriptor*, void**);
-using FreeFn = void (*)(void*);
+// Two mali_gralloc ABIs exist in the selene vendor trees:
+//
+//   Android 12 vendor: mali_gralloc_buffer_allocate(buffer_descriptor_t*,
+//                     private_handle_t**) and
+//                     mali_gralloc_buffer_free(private_handle_t*)
+//   Android 13 / MIUI 14 vendor: mali_gralloc_buffer_allocate(
+//                     unsigned long const*, unsigned int,
+//                     native_handle_t const**, bool*) and
+//                     mali_gralloc_buffer_free(native_handle_t const*)
+//
+// The newer entry point takes an array of pointers to descriptors, derives
+// format and size for each, allocates them in one ION call, then copies the
+// descriptor fields into each private handle. Both ABIs use the same
+// buffer_descriptor_t layout, so only the call shape changes.
+using AllocateLegacyFn = int (*)(Descriptor*, void**);
+using AllocateNewFn = int (*)(const uint64_t*, uint32_t,
+                              const native_handle_t**, bool*);
+using FreeLegacyFn = void (*)(void*);
+using FreeNewFn = void (*)(const native_handle_t*);
 
 // The vendor impl sits next to this module in hw/, but the shim may be loaded
 // from the blob store, from /gpu/lib64/hw, or by an explicit path in the config
@@ -303,14 +320,33 @@ constexpr const char* kImplDirs[] = {
 
 struct Allocator {
   void* library;
-  AllocateFn allocate;
-  FreeFn free_buffer;
+  AllocateLegacyFn allocate_legacy;
+  AllocateNewFn allocate_new;
+  FreeLegacyFn free_legacy;
+  FreeNewFn free_new;
+  bool new_abi;
   int format_type;
   int layer_count;
 };
 
 Allocator g_allocator;
 bool g_allocator_ready = false;
+
+bool AllocatorReady() {
+  return g_allocator.new_abi ? (g_allocator.allocate_new != nullptr &&
+                                g_allocator.free_new != nullptr)
+                             : (g_allocator.allocate_legacy != nullptr &&
+                                g_allocator.free_legacy != nullptr);
+}
+
+void FreeBuffer(void* handle) {
+  if (handle == nullptr) return;
+  if (g_allocator.new_abi) {
+    g_allocator.free_new(static_cast<const native_handle_t*>(handle));
+  } else {
+    g_allocator.free_legacy(handle);
+  }
+}
 
 // Try one (format_type, layer_count) combination on a real allocation. Returns
 // true on success and fills in the resulting stride.
@@ -322,10 +358,21 @@ bool TryAllocate(const Descriptor& source, void** handle, uint32_t* stride,
   descriptor.Set32(kLayerCountOff, static_cast<uint32_t>(layer_count));
 
   void* result = nullptr;
-  int error = g_allocator.allocate(&descriptor, &result);
-  Log("allocate %s: format_type=%d layer_count=%d -> error=%d handle=%p "
-      "size=%llu internal_format=%#llx stride=%d height=%d",
-      reason, format_type, layer_count, error, result,
+  int error = 0;
+  bool ion_allocated = false;
+  if (g_allocator.new_abi) {
+    uint64_t descriptor_pointer = reinterpret_cast<uint64_t>(&descriptor);
+    const native_handle_t* native_result = nullptr;
+    error = g_allocator.allocate_new(&descriptor_pointer, 1, &native_result,
+                                     &ion_allocated);
+    result = const_cast<native_handle_t*>(native_result);
+  } else {
+    error = g_allocator.allocate_legacy(&descriptor, &result);
+  }
+  Log("allocate %s: abi=%s format_type=%d layer_count=%d ion=%d -> error=%d "
+      "handle=%p size=%llu internal_format=%#llx stride=%d height=%d",
+      reason, g_allocator.new_abi ? "new" : "legacy", format_type,
+      layer_count, ion_allocated ? 1 : 0, error, result,
       static_cast<unsigned long long>(descriptor.Get64(kSizeOff)),
       static_cast<unsigned long long>(descriptor.Get64(kInternalFormatOff)),
       static_cast<int>(descriptor.Get32(kPixelStrideOff)),
@@ -370,7 +417,7 @@ void* OpenImpl(const Config& config) {
 }
 
 bool EnsureAllocator() {
-  if (g_allocator_ready) return g_allocator.allocate != nullptr;
+  if (g_allocator_ready) return AllocatorReady();
 
   Config config;
   ReadConfig(&config);
@@ -382,19 +429,38 @@ bool EnsureAllocator() {
     return false;
   }
   // Mangled names, so the lookup does not depend on demangling support.
-  g_allocator.allocate = reinterpret_cast<AllocateFn>(dlsym(g_allocator.library,
-      "_Z28mali_gralloc_buffer_allocateP19buffer_descriptor_tPP16private_handle_t"));
-  g_allocator.free_buffer = reinterpret_cast<FreeFn>(dlsym(g_allocator.library,
-      "_Z24mali_gralloc_buffer_freeP16private_handle_t"));
-  if (g_allocator.allocate == nullptr || g_allocator.free_buffer == nullptr) {
-    Log("mali_gralloc entry points missing from the allocator impl");
-    g_allocator.allocate = nullptr;
-    g_allocator.free_buffer = nullptr;
+  g_allocator.allocate_legacy = reinterpret_cast<AllocateLegacyFn>(
+      dlsym(g_allocator.library,
+            "_Z28mali_gralloc_buffer_allocateP19buffer_descriptor_tPP16private_handle_t"));
+  g_allocator.free_legacy = reinterpret_cast<FreeLegacyFn>(
+      dlsym(g_allocator.library,
+            "_Z24mali_gralloc_buffer_freeP16private_handle_t"));
+  if (g_allocator.allocate_legacy != nullptr &&
+      g_allocator.free_legacy != nullptr) {
+    g_allocator.new_abi = false;
+    Log("using legacy mali_gralloc entry points");
+  } else {
+    g_allocator.allocate_new = reinterpret_cast<AllocateNewFn>(
+        dlsym(g_allocator.library,
+              "_Z28mali_gralloc_buffer_allocatePKmjPPK13native_handlePb"));
+    g_allocator.free_new = reinterpret_cast<FreeNewFn>(
+        dlsym(g_allocator.library,
+              "_Z24mali_gralloc_buffer_freePK13native_handle"));
+    if (g_allocator.allocate_new != nullptr && g_allocator.free_new != nullptr) {
+      g_allocator.new_abi = true;
+      Log("using MIUI14 mali_gralloc entry points");
+    } else {
+      Log("mali_gralloc entry points missing from the allocator impl");
+      g_allocator.allocate_legacy = nullptr;
+      g_allocator.free_legacy = nullptr;
+      g_allocator.allocate_new = nullptr;
+      g_allocator.free_new = nullptr;
+    }
   }
   g_allocator.format_type = config.format_type;
   g_allocator.layer_count = config.layer_count;
   g_allocator_ready = true;
-  return g_allocator.allocate != nullptr;
+  return AllocatorReady();
 }
 
 // ---------------------------------------------------------------------------
@@ -562,7 +628,7 @@ gralloc1_error_t Allocate(gralloc1_device_t*, uint32_t count,
     BufferSlot* buffer = ReserveBuffer();
     if (buffer == nullptr) {
       Log("out of buffer slots, freeing %p", handle);
-      g_allocator.free_buffer(handle);
+      FreeBuffer(handle);
       return GRALLOC1_ERROR_NO_RESOURCES;
     }
     buffer->used = true;
@@ -591,7 +657,7 @@ void Release(gralloc1_device_t*, buffer_handle_t handle) {
   }
   if (!EnsureAllocator()) return;
   Log("freeing %p", const_cast<void*>(static_cast<const void*>(handle)));
-  g_allocator.free_buffer(const_cast<void*>(static_cast<const void*>(handle)));
+  FreeBuffer(const_cast<void*>(static_cast<const void*>(handle)));
 }
 
 gralloc1_function_pointer_t GetFunction(gralloc1_device_t*, int32_t descriptor) {
