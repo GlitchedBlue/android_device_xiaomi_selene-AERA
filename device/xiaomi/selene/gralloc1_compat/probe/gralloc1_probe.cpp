@@ -1005,8 +1005,12 @@ int RunEglProbe(const char* driver_path, const char* shim_path, uint32_t width,
     printf("linker  : android_create_namespace failed\n");
     return 1;
   }
-  const bool linked =
-      link_namespaces(driver_namespace, nullptr, "libc.so:libm.so:libdl.so");
+  // libdl_android.so must come from the process's default namespace too: the
+  // staged copy pulls ld-android.so into the isolated namespace, where its
+  // __loader_* stubs are brk #1 traps instead of the running linker's symbols.
+  const bool linked = link_namespaces(
+      driver_namespace, nullptr,
+      "libc.so:libm.so:libdl.so:libdl_android.so");
   printf("linker  : link_namespaces -> %s\n", linked ? "true" : "false");
   if (!linked) {
     printf("linker  : android_link_namespaces failed\n");
