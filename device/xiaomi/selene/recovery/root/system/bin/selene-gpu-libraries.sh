@@ -9,11 +9,13 @@
 # ROM's /system directory, normally /gpu/stock-system/system).
 #
 # The Mali backend puts /gpu/lib64 on its private linker namespace search path,
-# so the vendor EGL driver and HALs resolve their own matching Android 12
-# dependencies instead of AERA's Android 16 ones. Only libc/libm/libdl are
-# deliberately not linked: the driver namespace is linked to the recovery
-# process for exactly those three, and the driver must use the process copy of
-# them or its malloc/file state would diverge from AERA's.
+# so the vendor EGL driver and HALs resolve their own matching Android 12/13
+# dependencies instead of AERA's Android 16 ones. libc/libm/libdl/libdl_android
+# are deliberately not linked from the ROM: the driver namespace is linked to
+# the recovery process for those, and the driver must use the running linker's
+# copies or its malloc/file state would diverge from AERA's. The recovery's
+# ld-android.so, libdl_android.so and libc++.so are copied in afterwards for
+# the vendor libraries whose DT_NEEDED names them.
 #
 # Every link points inside /gpu, /gpu/stock-vendor, /gpu/stock-system or
 # /gpu-rescue, all listed in ro.aera.gpu.mali_permitted_paths. bionic checks
@@ -74,15 +76,23 @@ stage_dir() {
 }
 
 stage_dir "$SYSTEM/lib64"
-
-# system/lib64/libdl_android.so is a symlink into the runtime APEX; the real
-# library that ships on the system partition is the bootstrap copy.
-if [ ! -e /gpu/lib64/libdl_android.so ] &&
-    [ -f "$SYSTEM/lib64/bootstrap/libdl_android.so" ]; then
-    ln -sf "$SYSTEM/lib64/bootstrap/libdl_android.so" /gpu/lib64/libdl_android.so
-fi
-
 stage_dir "$VENDOR/lib64"
+
+# The recovery image's own bionic pieces have to win over the ROM's. The stock
+# Android 13 ld-android.so and libdl_android.so are bootstrap copies that only
+# exist to load the runtime APEX; inside the driver namespace they resolve
+# __loader_* symbols to traps. The stock libc++.so in turn is older than the
+# libc++ the recovery's own HALs were built against. stage_dir linked the ROM's
+# ld-android.so and libc++.so into /gpu/lib64, so replace all three with real
+# copies of the running AERA libraries. rm -f first so cp never follows a
+# link into the read-only ROM mount.
+for lib in ld-android.so libdl_android.so libc++.so; do
+    if [ -f "/system/lib64/$lib" ]; then
+        rm -f "/gpu/lib64/$lib"
+        cp -f "/system/lib64/$lib" "/gpu/lib64/$lib"
+        chmod 0644 "/gpu/lib64/$lib"
+    fi
+done
 
 # libGLES_mali.so is the combined EGL/GLES driver; expose the usual sonames.
 for library in libGLESv1_CM.so libGLESv2.so libEGL.so; do
@@ -97,6 +107,7 @@ done
 # falls back to minui rendering.
 for icu in libandroidicu.so libicuuc.so libicui18n.so; do
     if [ ! -e "/gpu/lib64/$icu" ] && [ -f "/system/lib64/$icu" ]; then
+        rm -f "/gpu/lib64/$icu"
         cp -f "/system/lib64/$icu" "/gpu/lib64/$icu"
         chmod 0644 "/gpu/lib64/$icu"
     fi
@@ -110,6 +121,44 @@ for module in hwcomposer.mt6768.so \
               android.hardware.graphics.mapper@4.0-impl-mediatek.so; do
     [ -f "$VENDOR/lib64/hw/$module" ] || continue
     ln -sf "$VENDOR/lib64/hw/$module" "/gpu/lib64/hw/$module"
+done
+
+# Vendor code resolves some dependencies by absolute path: hw_get_module()
+# looks for HAL modules under /vendor/lib64/hw, and a few MTK libraries dlopen
+# their siblings under /vendor/lib64. Recovery's /vendor is the ramdisk tree,
+# so mirror the staged libraries there as symlinks. Recovery's ld.config only
+# searches /system/lib64 for its own binaries, so these never shadow AERA's
+# libraries; inside the Mali namespace the realpath of every link still
+# resolves under /gpu. Existing ramdisk files are left alone.
+expose_libraries() {
+    src=$1
+    dst=$2
+    [ -d "$src" ] || return 0
+    # A symlinked destination would resolve into the read-only ROM mount.
+    if [ -L "$dst" ]; then rm -f "$dst"; fi
+    mkdir -p "$dst"
+    for library in "$src"/*.so; do
+        [ -e "$library" ] || [ -L "$library" ] || continue
+        name=${library##*/}
+        if [ ! -e "$dst/$name" ] && [ ! -L "$dst/$name" ]; then
+            ln -s "$library" "$dst/$name"
+        fi
+    done
+}
+expose_libraries /gpu/lib64 /vendor/lib64
+expose_libraries "$VENDOR/lib64/hw" /vendor/lib64/hw
+expose_libraries "$VENDOR/lib" /vendor/lib
+expose_libraries "$VENDOR/lib/hw" /vendor/lib/hw
+
+# The generic @4.0-impl.so names are what hw_get_module()-style lookups use for
+# the graphics allocator and mapper; the MediaTek implementations are the
+# -mediatek.so files.
+for module in allocator mapper; do
+    impl="$VENDOR/lib64/hw/android.hardware.graphics.$module@4.0-impl-mediatek.so"
+    alias="/vendor/lib64/hw/android.hardware.graphics.$module@4.0-impl.so"
+    if [ -f "$impl" ] && [ ! -e "$alias" ] && [ ! -L "$alias" ]; then
+        ln -s "$impl" "$alias"
+    fi
 done
 
 # gralloc.mt6768.so is AERA's shim (built as libaera_gralloc1), embedded in the

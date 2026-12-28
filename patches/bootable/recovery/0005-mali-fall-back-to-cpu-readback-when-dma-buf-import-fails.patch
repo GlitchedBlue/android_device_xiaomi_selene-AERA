@@ -1,0 +1,443 @@
+--- a/aeraui/core/gpu_renderer.cpp
++++ b/aeraui/core/gpu_renderer.cpp
+@@ -11,8 +11,12 @@
+ #include <android/hardware_buffer.h>
+ #include <vndk/hardware_buffer.h>
+ #include <dlfcn.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
+ #include <unistd.h>
+ 
++#include <cerrno>
++#include <cstdlib>
+ #include <cstring>
+ 
+ #include "drivers/opengles/glad/include/glad/egl.h"
+@@ -45,6 +49,17 @@ constexpr EGLint kEglDmaBufPlane0Fd = 0x3272;
+ constexpr EGLint kEglDmaBufPlane0Offset = 0x3273;
+ constexpr EGLint kEglDmaBufPlane0Pitch = 0x3274;
+ 
++// struct dma_buf_sync and DMA_BUF_IOCTL_SYNC (_IOW('b', 0, struct dma_buf_sync))
++// for the CPU blit into the scanout dma-buf. Kept local so the renderer does
++// not depend on a UAPI header being exported to the recovery build.
++struct DmaBufSync {
++  uint64_t flags;
++};
++constexpr unsigned long kDmaBufIoctlSync = 0x40086200UL;
++constexpr uint64_t kDmaBufSyncStart = 0;
++constexpr uint64_t kDmaBufSyncEnd = 1;
++constexpr uint64_t kDmaBufSyncWrite = 2;
++
+ struct SymbolLoader {
+   void* library;
+   PFNEGLGETPROCADDRESSPROC get_proc_address;
+@@ -257,17 +272,25 @@ bool GpuRenderer::Initialize(int32_t width, int32_t height) {
+       reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+   auto image_target = reinterpret_cast<ImageTargetTexture>(
+       LoadSymbol(&gles_loader, "glEGLImageTargetTexture2DOES"));
+-  if (!HasExtension(egl_extensions, "EGL_EXT_image_dma_buf_import") ||
+-      !HasExtension(gl_extensions, "GL_OES_EGL_image") ||
+-      eglCreateImageKHR == nullptr || eglDestroyImageKHR == nullptr ||
+-      image_target == nullptr) {
+-    __android_log_print(ANDROID_LOG_WARN, kLogTag,
+-                        "dma-buf image import is unavailable");
+-    Shutdown();
+-    return false;
+-  }
+ 
+   if (mali_display_ != nullptr) {
++    // Zero-copy imports the scanout dma-buf as an EGLImage. The custom 4.14
++    // kernel rejects every dma-buf import (EGL_BAD_MATCH), so there is a
++    // fallback: render into an offscreen texture, glReadPixels and blit into
++    // the mmap'd scanout dma-buf. ro.aera.gpu.readback=1 forces it; otherwise
++    // it is used exactly when the import is unavailable or fails, which keeps
++    // the 4.19 kernel on the zero-copy path.
++    const bool force_readback =
++        android::base::GetProperty("ro.aera.gpu.readback", "0") == "1";
++    const bool import_available =
++        HasExtension(egl_extensions, "EGL_EXT_image_dma_buf_import") &&
++        HasExtension(gl_extensions, "GL_OES_EGL_image") &&
++        eglCreateImageKHR != nullptr && eglDestroyImageKHR != nullptr &&
++        image_target != nullptr;
++    if (!import_available && !force_readback) {
++      __android_log_print(ANDROID_LOG_WARN, kLogTag,
++                          "dma-buf image import is unavailable; using readback");
++    }
+     if (android::base::GetProperty("ro.aera.gpu.native_fence", "false") == "true" &&
+         HasExtension(egl_extensions, "EGL_ANDROID_native_fence_sync") &&
+         eglCreateSyncKHR != nullptr && eglDestroySyncKHR != nullptr) {
+@@ -279,14 +302,15 @@ bool GpuRenderer::Initialize(int32_t width, int32_t height) {
+       return false;
+     }
+     buffer_count_ = mali_display_->BufferCount();
+-    for (unsigned i = 0; i < buffer_count_; ++i) {
++    bool imported = import_available && !force_readback;
++    for (unsigned i = 0; imported && i < buffer_count_; ++i) {
+       int dma_buf_fd = -1;
+       unsigned stride = 0;
+       if (!mali_display_->DescribeBuffer(i, &dma_buf_fd, &stride)) {
+         __android_log_print(ANDROID_LOG_WARN, kLogTag,
+-                            "scanout buffer %u has no dma-buf", i);
+-        Shutdown();
+-        return false;
++                            "scanout buffer %u has no dma-buf; using readback", i);
++        imported = false;
++        break;
+       }
+       // Hand Mali the format and pitch instead of a gralloc handle, so it never
+       // asks IMapper for them. kDrmFormatAbgr8888 is the V4L2-style "AB24"
+@@ -307,10 +331,10 @@ bool GpuRenderer::Initialize(int32_t width, int32_t height) {
+           display, EGL_NO_CONTEXT, kEglLinuxDmaBuf, nullptr, attributes);
+       if (egl_images_[i] == EGL_NO_IMAGE_KHR) {
+         __android_log_print(ANDROID_LOG_WARN, kLogTag,
+-                            "dma-buf import %u failed: %#x (fd %d, stride %u)", i,
+-                            eglGetError(), dma_buf_fd, stride);
+-        Shutdown();
+-        return false;
++                            "dma-buf import %u failed: %#x (fd %d, stride %u); using readback",
++                            i, eglGetError(), dma_buf_fd, stride);
++        imported = false;
++        break;
+       }
+       glGenTextures(1, &textures_[i]);
+       glBindTexture(GL_TEXTURE_2D, textures_[i]);
+@@ -324,9 +348,41 @@ bool GpuRenderer::Initialize(int32_t width, int32_t height) {
+       glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                              GL_TEXTURE_2D, textures_[i], 0);
+       if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
++        __android_log_print(ANDROID_LOG_WARN, kLogTag,
++                            "dma-buf scanout %u is not renderable; using readback", i);
++        imported = false;
++        break;
++      }
++    }
++    if (!imported) {
++      for (unsigned i = 0; i < buffer_count_; ++i) {
++        if (framebuffers_[i] != 0) {
++          glDeleteFramebuffers(1, &framebuffers_[i]);
++          framebuffers_[i] = 0;
++        }
++        if (textures_[i] != 0) {
++          glDeleteTextures(1, &textures_[i]);
++          textures_[i] = 0;
++        }
++        if (egl_images_[i] != nullptr && eglDestroyImageKHR != nullptr) {
++          eglDestroyImageKHR(display, static_cast<EGLImageKHR>(egl_images_[i]));
++          egl_images_[i] = nullptr;
++        }
++      }
++      // Readback always glFinish()es before it copies, so there is never an
++      // acquire fence to hand to the composer.
++      duplicate_native_fence_ = nullptr;
++      if (!SetupReadbackTarget()) {
+         Shutdown();
+         return false;
+       }
++      glBindFramebuffer(GL_FRAMEBUFFER, 0);
++      ready_ = true;
++      __android_log_print(ANDROID_LOG_INFO, kLogTag,
++                          "Mali HWC2 GPU ready (CPU readback): %s; %u scanout buffers, %dx%d, EGL %d.%d",
++                          reinterpret_cast<const char*>(glGetString(GL_RENDERER)),
++                          buffer_count_, width_, height_, major, minor);
++      return true;
+     }
+     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+     ready_ = true;
+@@ -338,6 +394,16 @@ bool GpuRenderer::Initialize(int32_t width, int32_t height) {
+     return true;
+   }
+ 
++  if (!HasExtension(egl_extensions, "EGL_ANDROID_image_native_buffer") ||
++      !HasExtension(gl_extensions, "GL_OES_EGL_image") ||
++      eglCreateImageKHR == nullptr || eglDestroyImageKHR == nullptr ||
++      image_target == nullptr) {
++    __android_log_print(ANDROID_LOG_WARN, kLogTag,
++                        "native-buffer image import is unavailable");
++    Shutdown();
++    return false;
++  }
++
+   auto allocate_buffer = reinterpret_cast<AllocateHardwareBuffer>(
+       dlsym(nativewindow_library_, "AHardwareBuffer_allocate"));
+   auto release_buffer = reinterpret_cast<ReleaseHardwareBuffer>(
+@@ -483,6 +549,107 @@ extern "C" int gr_drm_note_presented_dmabuf(int dma_buf_fd, int width,
+                                             int height, int pitch,
+                                             uint32_t drm_format);
+ 
++bool GpuRenderer::SetupReadbackTarget() {
++  const size_t pixels_size =
++      static_cast<size_t>(width_) * static_cast<size_t>(height_) * 4U;
++  readback_pixels_ = static_cast<uint8_t*>(malloc(pixels_size));
++  if (readback_pixels_ == nullptr) {
++    __android_log_print(ANDROID_LOG_WARN, kLogTag,
++                        "readback buffer allocation failed (%zu bytes)", pixels_size);
++    return false;
++  }
++  glGenTextures(1, &readback_texture_);
++  glBindTexture(GL_TEXTURE_2D, readback_texture_);
++  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width_, height_, 0, GL_RGBA,
++               GL_UNSIGNED_BYTE, nullptr);
++  glGenFramebuffers(1, &readback_framebuffer_);
++  glBindFramebuffer(GL_FRAMEBUFFER, readback_framebuffer_);
++  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
++                         readback_texture_, 0);
++  const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
++  glBindFramebuffer(GL_FRAMEBUFFER, 0);
++  const GLenum error = glGetError();
++  if (status != GL_FRAMEBUFFER_COMPLETE || error != GL_NO_ERROR) {
++    __android_log_print(ANDROID_LOG_WARN, kLogTag,
++                        "readback target is not renderable: status %#x error %#x",
++                        status, error);
++    return false;
++  }
++  readback_ = true;
++  return true;
++}
++
++bool GpuRenderer::PresentReadback(unsigned int index, lv_display_t* display) {
++  glBindFramebuffer(GL_FRAMEBUFFER, readback_framebuffer_);
++  glViewport(0, 0, width_, height_);
++  glDisable(GL_SCISSOR_TEST);
++  glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
++  glClear(GL_COLOR_BUFFER_BIT);
++  lv_opengles_render_display_texture(display, false, false);
++  // The composed pixels are needed on the CPU, so the GPU has to finish here;
++  // there is no acquire fence to hand to the composer on this path.
++  glFinish();
++  glPixelStorei(GL_PACK_ALIGNMENT, 4);
++  glReadPixels(0, 0, width_, height_, GL_RGBA, GL_UNSIGNED_BYTE, readback_pixels_);
++  const GLenum read_error = glGetError();
++  if (read_error != GL_NO_ERROR) {
++    static unsigned int read_failures = 0;
++    if (++read_failures == 1 || read_failures % 120 == 0)
++      __android_log_print(ANDROID_LOG_ERROR, kLogTag,
++                          "readback composition error: %#x", read_error);
++    return false;
++  }
++  int dma_buf_fd = -1;
++  unsigned stride = 0;
++  if (!mali_display_->DescribeBuffer(index, &dma_buf_fd, &stride) ||
++      stride < static_cast<unsigned>(width_)) {
++    __android_log_print(ANDROID_LOG_WARN, kLogTag,
++                        "scanout buffer %u has no usable dma-buf", index);
++    return false;
++  }
++  // Wait only now: the offscreen render and readback above do not touch the
++  // scanout buffer the composer is still finishing.
++  if (!mali_display_->Wait(index)) return false;
++  void* mapped = nullptr;
++  size_t length = 0;
++  if (!mali_display_->MapBuffer(index, &mapped, &length)) return false;
++  const size_t row_bytes = static_cast<size_t>(width_) * 4U;
++  const size_t stride_bytes = static_cast<size_t>(stride) * 4U;
++  if (length < stride_bytes * static_cast<size_t>(height_)) {
++    __android_log_print(ANDROID_LOG_WARN, kLogTag,
++                        "scanout mapping too small: %zu bytes", length);
++    return false;
++  }
++  DmaBufSync sync{kDmaBufSyncStart | kDmaBufSyncWrite};
++  const int sync_start_rc = ioctl(dma_buf_fd, kDmaBufIoctlSync, &sync);
++  // GL's row 0 is the bottom scanline; the scanout buffer's row 0 is the top.
++  uint8_t* target = static_cast<uint8_t*>(mapped);
++  for (int32_t y = 0; y < height_; ++y) {
++    memcpy(target + static_cast<size_t>(y) * stride_bytes,
++           readback_pixels_ + static_cast<size_t>(height_ - 1 - y) * row_bytes,
++           row_bytes);
++  }
++  sync.flags = kDmaBufSyncEnd | kDmaBufSyncWrite;
++  const int sync_end_rc = ioctl(dma_buf_fd, kDmaBufIoctlSync, &sync);
++  static bool sync_logged = false;
++  if (!sync_logged && (sync_start_rc != 0 || sync_end_rc != 0)) {
++    sync_logged = true;
++    __android_log_print(ANDROID_LOG_INFO, kLogTag,
++                        "dma-buf sync ioctl %d/%d errno %d", sync_start_rc,
++                        sync_end_rc, errno);
++  }
++  if (!mali_display_->Present(index, -1)) return false;
++  gr_drm_note_presented_dmabuf(dma_buf_fd, width_, height_,
++                               static_cast<int>(stride_bytes),
++                               kDrmFormatAbgr8888);
++  next_buffer_ = (index + 1U) % buffer_count_;
++  return true;
++}
++
+ bool GpuRenderer::Present(lv_display_t* display) {
+   if (!ready_ || display == nullptr)
+     return false;
+@@ -509,6 +676,7 @@ bool GpuRenderer::Present(lv_display_t* display) {
+   } else draw_failures = 0;
+ 
+   const unsigned int index = next_buffer_;
++  if (readback_) return PresentReadback(index, display);
+   glBindFramebuffer(GL_FRAMEBUFFER, framebuffers_[index]);
+   if (mali_display_ != nullptr) {
+     // Submit the offscreen canvas while HWC finishes with the scanout buffer.
+@@ -579,6 +747,14 @@ void GpuRenderer::Shutdown() {
+       glDeleteFramebuffers(buffer_count_, framebuffers_);
+     if (glDeleteTextures != nullptr)
+       glDeleteTextures(buffer_count_, textures_);
++    if (readback_framebuffer_ != 0 && glDeleteFramebuffers != nullptr) {
++      glDeleteFramebuffers(1, &readback_framebuffer_);
++      readback_framebuffer_ = 0;
++    }
++    if (readback_texture_ != 0 && glDeleteTextures != nullptr) {
++      glDeleteTextures(1, &readback_texture_);
++      readback_texture_ = 0;
++    }
+     for (unsigned int i = 0; i < buffer_count_; ++i) {
+       if (egl_images_[i] != nullptr && eglDestroyImageKHR != nullptr)
+         eglDestroyImageKHR(static_cast<EGLDisplay>(egl_display_),
+@@ -635,6 +811,11 @@ void GpuRenderer::Shutdown() {
+     framebuffers_[i] = 0;
+     scanouts_[i] = nullptr;
+   }
++  free(readback_pixels_);
++  readback_pixels_ = nullptr;
++  readback_texture_ = 0;
++  readback_framebuffer_ = 0;
++  readback_ = false;
+   width_ = 0;
+   height_ = 0;
+   logical_width_ = 0;
+--- a/aeraui/core/gpu_renderer.hpp
++++ b/aeraui/core/gpu_renderer.hpp
+@@ -32,6 +32,12 @@ class GpuRenderer final {
+   bool IsReady() const { return ready_; }
+ 
+  private:
++  // CPU readback fallback for drivers that cannot import the scanout buffer:
++  // render into an ordinary offscreen texture, glReadPixels and blit the rows
++  // (flipped) into the mmap'd scanout dma-buf.
++  bool SetupReadbackTarget();
++  bool PresentReadback(unsigned int index, lv_display_t* display);
++
+   void* egl_library_ = nullptr;
+   void* gles_library_ = nullptr;
+   void* nativewindow_library_ = nullptr;
+@@ -51,6 +57,10 @@ class GpuRenderer final {
+   unsigned int next_buffer_ = 0;
+   bool driver_initialized_ = false;
+   bool ready_ = false;
++  bool readback_ = false;
++  unsigned int readback_texture_ = 0;
++  unsigned int readback_framebuffer_ = 0;
++  uint8_t* readback_pixels_ = nullptr;
+   MaliDisplay* mali_display_ = nullptr;
+   int (*duplicate_native_fence_)(void*, void*) = nullptr;
+ };
+--- a/aeraui/core/mali_display.cpp
++++ b/aeraui/core/mali_display.cpp
+@@ -13,6 +13,7 @@
+ #include <hardware/hwcomposer2.h>
+ #include <nativebase/nativebase.h>
+ #include <poll.h>
++#include <sys/mman.h>
+ #include <unistd.h>
+ 
+ #include <atomic>
+@@ -31,9 +32,13 @@ constexpr uint64_t kProducerUsage =
+     GRALLOC1_PRODUCER_USAGE_GPU_RENDER_TARGET |
+     GRALLOC1_PRODUCER_USAGE_CPU_WRITE_OFTEN |
+     GRALLOC1_PRODUCER_USAGE_CPU_READ_OFTEN;
++// CLIENT_TARGET is deliberately absent. On MediaTek's allocator it selects ION
++// heap 11 (MULTIMEDIA_SEC), which the custom 4.14 kernel does not register, so
++// ION_IOC_ALLOC fails ENODEV and EGL reports EGL_BAD_PARAMETER. Without it the
++// allocator uses heap 10 (ion_mm_heap), an ordinary dma-buf that the composer
++// scans out the same way.
+ constexpr uint64_t kConsumerUsage =
+     GRALLOC1_CONSUMER_USAGE_HWCOMPOSER |
+-    GRALLOC1_CONSUMER_USAGE_CLIENT_TARGET |
+     GRALLOC1_CONSUMER_USAGE_CPU_READ_OFTEN;
+ constexpr uint64_t kNativeUsage = GRALLOC_USAGE_HW_RENDER |
+     GRALLOC_USAGE_HW_COMPOSER | GRALLOC_USAGE_HW_FB |
+@@ -61,6 +66,8 @@ struct MaliDisplay::Impl {
+   hwc2_device_t* composer = nullptr;
+   buffer_handle_t buffers[kMaxBufferCount] = {};
+   ANativeWindowBuffer native[kMaxBufferCount] = {};
++  void* mappings[kMaxBufferCount] = {};
++  size_t map_lengths[kMaxBufferCount] = {};
+   int fences[kMaxBufferCount] = {-1, -1, -1};
+   unsigned buffer_count = 2;
+   int last_buffer = -1;
+@@ -133,6 +140,7 @@ struct MaliDisplay::Impl {
+       destroy_layer(composer, display.load(), layer);
+     if (composer) composer->common.close(&composer->common);
+     for (unsigned i = 0; i < buffer_count; ++i) {
++      if (mappings[i] != nullptr) munmap(mappings[i], map_lengths[i]);
+       if (fences[i] >= 0) close(fences[i]);
+       if (buffers[i] && release) release(allocator, buffers[i]);
+     }
+@@ -185,8 +193,11 @@ void* MaliDisplay::OpenDriver() {
+   }
+   state.driver_namespace = create("aera_mali", libraries.c_str(), libraries.c_str(),
+                                   1, permitted.c_str(), nullptr);
++  // libdl_android.so has to come from the running linker too: the ROM's
++  // bootstrap copy in the namespace resolves __loader_* to brk #1 traps.
+   if (!state.driver_namespace ||
+-      !link(state.driver_namespace, nullptr, "libc.so:libm.so:libdl.so")) {
++      !link(state.driver_namespace, nullptr,
++            "libc.so:libm.so:libdl.so:libdl_android.so")) {
+     Fail("driver namespace");
+     return nullptr;
+   }
+@@ -348,6 +359,35 @@ bool MaliDisplay::DescribeBuffer(unsigned index, int* fd, unsigned* stride) cons
+   return true;
+ }
+ 
++bool MaliDisplay::MapBuffer(unsigned index, void** address, size_t* length) {
++  auto& state = *impl_;
++  if (!state.ready || index >= state.buffer_count || state.buffers[index] == nullptr)
++    return false;
++  if (state.mappings[index] == nullptr) {
++    if (state.buffers[index]->numFds < 2) return Fail("scanout dma-buf descriptor");
++    const int stride = state.native[index].stride;
++    if (stride <= 0) return Fail("scanout stride");
++    const size_t bytes = static_cast<size_t>(stride) * 4U * static_cast<size_t>(state.height);
++    void* mapped = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED,
++                        state.buffers[index]->data[1], 0);
++    if (mapped == MAP_FAILED) return Fail("scanout dma-buf mmap");
++    state.mappings[index] = mapped;
++    state.map_lengths[index] = bytes;
++  }
++  if (address != nullptr) *address = state.mappings[index];
++  if (length != nullptr) *length = state.map_lengths[index];
++  return true;
++}
++
++void MaliDisplay::UnmapBuffer(unsigned index) {
++  auto& state = *impl_;
++  if (index < kMaxBufferCount && state.mappings[index] != nullptr) {
++    munmap(state.mappings[index], state.map_lengths[index]);
++    state.mappings[index] = nullptr;
++    state.map_lengths[index] = 0;
++  }
++}
++
+ unsigned MaliDisplay::BufferCount() const { return impl_->buffer_count; }
+ 
+ bool MaliDisplay::Wait(unsigned index) {
+--- a/aeraui/core/mali_display.hpp
++++ b/aeraui/core/mali_display.hpp
+@@ -4,6 +4,7 @@
+  */
+ #pragma once
+ 
++#include <cstddef>
+ #include <memory>
+ 
+ namespace aeraui {
+@@ -23,6 +24,10 @@ class MaliDisplay final {
+   // dma-buf descriptor and pixel stride of a scanout buffer, for
+   // EGL_EXT_image_dma_buf_import.
+   bool DescribeBuffer(unsigned index, int* fd, unsigned* stride) const;
++  // Map the scanout buffer's dma-buf for CPU blits (readback fallback). The
++  // mapping is cached until the display is torn down.
++  bool MapBuffer(unsigned index, void** address, size_t* length);
++  void UnmapBuffer(unsigned index);
+   bool Wait(unsigned index);
+   // Takes ownership of acquire_fence, including on failure.
+   bool Present(unsigned index, int acquire_fence = -1);

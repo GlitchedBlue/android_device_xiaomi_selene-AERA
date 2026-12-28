@@ -609,6 +609,9 @@ jobs:
           grep -q 'dma-buf import %u failed' \
             bootable/recovery/aeraui/core/gpu_renderer.cpp \
             || { echo "::error::patch 0003 is not in aeraui/core/gpu_renderer.cpp"; fail=1; }
+          grep -q 'SetupReadbackTarget' \
+            bootable/recovery/aeraui/core/gpu_renderer.cpp \
+            || { echo "::error::patch 0005 is not in aeraui/core/gpu_renderer.cpp"; fail=1; }
           if grep -q 'if (composer_library) dlclose(composer_library);' \
                bootable/recovery/aeraui/core/mali_display.cpp; then
             echo "::error::patch 0001 is not in aeraui/core/mali_display.cpp"
@@ -1041,7 +1044,7 @@ jobs:
               FAIL=1
             else
               echo "recovery binary: ${RECOVERY_BIN} ($(stat -c %s "${RECOVERY_BIN}") bytes)"
-              for marker in 'vsync/refresh registration' 'dma-buf import %u failed'; do
+              for marker in 'vsync/refresh registration' 'dma-buf import %u failed' 'CPU readback'; do
                 if grep -qa -- "${marker}" "${RECOVERY_BIN}"; then
                   echo "patch marker present: ${marker}"
                 else
