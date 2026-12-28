@@ -723,6 +723,8 @@ void InstallCrashHandler() {
   sigaction(SIGSEGV, &action, nullptr);
   sigaction(SIGBUS, &action, nullptr);
   sigaction(SIGABRT, &action, nullptr);
+  sigaction(SIGTRAP, &action, nullptr);
+  sigaction(SIGILL, &action, nullptr);
 }
 
 // ---------------------------------------------------------------------------
