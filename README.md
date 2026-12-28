@@ -518,7 +518,7 @@ device/xiaomi/selene/
   ~12 min saved per attempt) and the `GOGC` / `GOMEMLIMIT` / `GOMAXPROCS` values
   used here — the same manifest on the same runner class.
 - PitchBlackRecoveryProject — selene hardware tree (kernel, HALs, fstab, init)
-- [dieD](https://github.com/dieD) — the 4.19.325 kernel prebuilt. It is the only
+- [creativchic](https://github.com/creativchic) — the 4.19.325 kernel prebuilt. It is the only
   selene kernel with `CONFIG_WLAN_DRV_BUILD_IN` and a Mali DDK new enough for
   the stock r32p1 userspace, so it is what makes both WiFi and GPU acceleration
   possible, and it boots the stock system unchanged.
