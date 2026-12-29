@@ -1,15 +1,18 @@
 # Running AERA on selene's 4.14 kernels
 
-> **Current scope.** The default release `boot.img` ships the dieD 4.19.325
-> kernel, which works on **stock MIUI 14** and on **LineageOS 24** (Android 17,
-> SDK 37). The release also ships a separate **`boot-4.14.img`** lane for
-> **stock MIUI 14 / 4.14-compatible ROM vendors only**: AERA's ramdisk on the
+> **Current scope.** The release `boot.img` ships the dieD 4.19.325 kernel for
+> **LineageOS 24** (Android 17, SDK 37) and 4.19-vendor ROMs only. It is **not
+> supported on stock MIUI 14**: MIUI's fstab passes `checkpoint_merge`, which
+> 4.19.325 rejects, so normal boot fails and falls to recovery, and the GPU
+> falls back to CPU readback there. The release also ships a separate
+> **`boot-4.14.img`** lane for **stock MIUI 14 only**: AERA's ramdisk on the
 > LittleSpammyMailman 4.14.357 kernel with the stock MIUI 14 device tree. It is
-> verified on stock MIUI 14 (in-tree WLAN, CPU-readback GPU, `/data`).
-> **Do not flash `boot-4.14.img` on LineageOS 24**: that is a 4.19 vendor, its
-> r32p1 (UK 11.31) userspace rejects the 4.14 kernel's r26p0 (UK 11.27) DDK, and
-> a 4.19 vendor ROM does not boot on a 4.14 kernel anyway. The rest of this page
-> keeps the evidence about the stock 4.14 kernel and the 4.14 lane.
+> verified on stock MIUI 14 (in-tree WLAN, CPU-readback GPU, `/data`, normal
+> MIUI boot on initialized data). **Do not flash `boot-4.14.img` on LineageOS
+> 24**: that is a 4.19 vendor, its r32p1 (UK 11.31) userspace rejects the 4.14
+> kernel's r26p0 (UK 11.27) DDK, and a 4.19 vendor ROM does not boot on a 4.14
+> kernel anyway. The rest of this page keeps the evidence about the stock 4.14
+> kernel and the 4.14 lane.
 
 AERA boots and works on both kernels selene has. Two kernel capabilities were
 missing on the original stock 4.14 kernel, and both are kernel-side: WiFi and
@@ -27,9 +30,13 @@ Linux version 4.14.357+17-LittleSpammyMailman-2026.8.30-r
 ```
 
 - The stock MIUI 14 device tree is used (no recovery DTBO, stock 4.14 load
-  addresses and cmdline); the default `boot.img` (4.19) is unchanged.
-- **WiFi:** in-tree `gen4m`; `wlan0` registers, `wpa_cli ping` returns `PONG`
-  and `scan` returns `OK` on stock MIUI 14. The script's `insmod` tries against
+  addresses and cmdline); the 4.19 `boot.img` is unchanged.
+- **WiFi:** in-tree `gen4m`; `wlan0` registers, `wpa_supplicant` runs and
+  AERA's own WiFi RPC/UI (`aera wifi status`) reports `enabled yes`,
+  `state enabled` and scanned networks on stock MIUI 14 (release `52547518639`).
+  Manual `wpa_cli ping` is not a working MIUI path (`Permission denied` in
+  testing); use the UI/RPC. Fresh-`/data` socket directories are created by
+  `aera-wlan-up.sh`. The script's `insmod` tries against
   `/gpu/stock-vendor/lib/modules/*.ko` fail with `Exec format error` (MIUI's
   modules are built for a different kernel), which is harmless because the
   driver is already in-tree.
@@ -44,6 +51,14 @@ Linux version 4.14.357+17-LittleSpammyMailman-2026.8.30-r
   mounts, but the LOS24 r32p1 userspace (UK 11.31) fails with
   `eglInitialize failed` / `uku_open: file /dev/mali0 is not of a compatible
   version (user 11.31, kernel 11.27)`. Use `boot.img` (4.19) on LOS24.
+- **Normal MIUI boot:** works on initialized `/data`. After erasing
+  `userdata`/`md_udc`/`metadata`, the first normal boot fell back to recovery
+  (`keystore2 generateKey ... -67`, `BootMonitor`) while MIUI created its
+  encryption metadata; the next boot succeeded. Let MIUI complete one normal
+  boot before using AERA WiFi on fresh data.
+- **`format-data` defect:** `aera format-data --confirm` fails while MIUI's
+  `dm-8` mapping is active (`make_f2fs ... /dev/block/mmcblk0p53 ... Error: In
+  use by the system!`); not fixed in this release.
 
 `784280d` added the CPU-readback fallback, `047fec4` removed the extra vertical
 flip in it, and `f4fa5ec` kept 4.19 on its zero-copy heap while retrying the
@@ -168,14 +183,17 @@ r32p1-00bet5 (UK version 11.38)
 built from `drivers/gpu/mediatek/gpu_mali/mali_valhall/mali-r32p1/...`, with
 `CONFIG_MTK_GPU_VERSION="mali valhall r32p1"`.
 
-So 11.38 works with both userspaces, 11.27 works with the MIUI r26p0 userspace
-(and with the CPU-readback backend, because 4.14 rejects dma-buf import), and
-11.27 does **not** work with the LineageOS 24 r32p1 (11.31) userspace: the
-kernel DDK must be at least the userspace's UK version. The failure is the kbase
-version check — `Kernel DDK version %s` is printed once (that string is in the
-4.14 `vmlinux`), the ioctl returns `EINVAL` / `uku_open ... not of a compatible
-version`, and `libGLES_mali.so` fails to initialise. The gralloc1 shim targets
-MediaTek's allocator and works with both vendors once the DDK check passes.
+At the DDK level, 11.38 works with both userspaces and 11.27 works with the MIUI
+r26p0 userspace (and with the CPU-readback backend, because 4.14 rejects dma-buf
+import), while 11.27 does **not** work with the LineageOS 24 r32p1 (11.31)
+userspace: the kernel DDK must be at least the userspace's UK version. (The
+release lane split is stricter than the DDK check: `boot.img` 4.19 is only
+supported on LineageOS 24 because stock MIUI 14 normal boot fails on
+`checkpoint_merge`.) The failure is the kbase version check — `Kernel DDK
+version %s` is printed once (that string is in the 4.14 `vmlinux`), the ioctl
+returns `EINVAL` / `uku_open ... not of a compatible version`, and
+`libGLES_mali.so` fails to initialise. The gralloc1 shim targets MediaTek's
+allocator and works with both vendors once the DDK check passes.
 
 ### What we need
 

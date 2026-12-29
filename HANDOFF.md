@@ -14,47 +14,54 @@ open release-test gaps, is in [`docs/BRINGUP.md`](docs/BRINGUP.md).
 | | |
 | --- | --- |
 | Build command | CI: `.github/workflows/build-aera.yml` (canonical). Local: `./build-aera-selene.sh` |
-| Release tag | `aera-selene-52547518639` — CI success, published `PENDING_PUBLISHED` |
-| `boot.img` (4.19 default) | `67,108,864` bytes, sha256 `PENDING_BOOT_SHA` |
-| `boot-4.14.img` (stock MIUI only) | `67,108,864` bytes, sha256 `PENDING_414_SHA` |
+| Release tag | `aera-selene-52547518639` — CI success, published `2026-12-29T16:06:03Z` |
+| `boot.img` (4.19 default) | `67,108,864` bytes, sha256 `4975097f977074b0d87f145bc4dbbfd02000ebd3a7450b185b2cf05b228f20a4` |
+| `boot-4.14.img` (stock MIUI only) | `67,108,864` bytes, sha256 `ed558f6f3906dc485cdea462cc90135aacb0c4600e8ae26ff7e23251ddec8011` |
 | Other assets | `AERA-R1.0-Alpha-Unofficial-selene.img` (same as `boot.img`), `AERA-R1.0-Alpha-Unofficial-selene.zip`, `gralloc.mt6768.so` (fallback only) |
 | Tested slot | `boot_a` (`/dev/block/mmcblk0p27`); `boot_b` (`mmcblk0p43`) untested |
 
-Flash **one image** to `boot_a`:
+Flash **one image** to `boot_a`, matching the ROM lane:
 
 ```bash
-fastboot flash boot_a boot.img        # 4.19: stock MIUI and LineageOS 24
-# or, ONLY on stock MIUI / a 4.14-vendor ROM:
-fastboot flash boot_a boot-4.14.img   # 4.14 lane
+# LineageOS 24 / 4.19-vendor ROMs:
+fastboot flash boot_a boot.img        # 4.19.325
+# Stock MIUI 14 only:
+fastboot flash boot_a boot-4.14.img   # 4.14.357
 ```
 
 No rescue partition, blob store or extra script needs to be flashed for the GPU
 path. Keep a backup of the stock boot image from the running ROM as rollback.
 
-The two lanes:
+The two lanes (do not cross them):
 
-- `boot.img` (dieD 4.19.325) is the default. Verified on stock MIUI 14
-  (`V14.0.7.0.TKUMIXM`, Android 13) and on clean-flashed LineageOS 24 (Android
-  17, SDK 37) with zero-copy GPU and WiFi.
-- `boot-4.14.img` (LittleSpammyMailman 4.14.357, stock MIUI device tree) is
-  only for stock MIUI / 4.14-compatible ROM vendors inside `super`. Verified on
-  stock MIUI 14 (CPU-readback GPU, WiFi, `/data`). On LineageOS 24 vendor it
-  boots and mounts `/data`, but the GPU fails (`user 11.31, kernel 11.27`);
-  that vendor is a 4.19 vendor and out of scope for this lane.
+- `boot.img` (dieD 4.19.325) is the **LineageOS 24 lane**. Verified on
+  clean-flashed LineageOS 24 (Android 17, SDK 37): normal boot, AERA recovery,
+  zero-copy GPU, boot HAL, `/data`, WiFi scan, silent audio, release ZIP
+  install. **Not supported on stock MIUI 14**: normal MIUI boot fails because
+  MIUI's fstab passes `checkpoint_merge`, which 4.19.325 rejects, so vold cannot
+  mount `/data` and the boot falls to Rescue Party/recovery; its GPU also falls
+  back to CPU readback there. Use `boot-4.14.img` on MIUI 14.
+- `boot-4.14.img` (LittleSpammyMailman 4.14.357, stock MIUI 14 device tree) is
+  the **stock MIUI 14 lane** only. Verified on stock MIUI 14
+  (`V14.0.7.0.TKUMIXM`, Android 13, SDK 33): AERA recovery, `/data` (`dm-8`
+  f2fs with `checkpoint_merge`), boot HAL, CPU-readback GPU, WiFi RPC/UI,
+  silent audio, normal MIUI boot on initialized data. On LineageOS 24 vendor it
+  boots and mounts `/data`, but the GPU fails (`user 11.31, kernel 11.27`); that
+  vendor is a 4.19 vendor and out of scope for this lane.
 
 ## What works (verified on device)
 
 | Area | State | Evidence / note |
 | --- | --- | --- |
-| Single `boot.img` dual-boot | works | hybrid ramdisk boots the ROM normally and AERA on recovery request (`ro.boot.mode=recovery`); `adb reboot recovery`, `fastboot reboot recovery` and the key combo |
+| Dual boot (one image per lane) | works | hybrid ramdisk boots the ROM normally and AERA on recovery request (`ro.boot.mode=recovery`): LineageOS 24 with `boot.img`; stock MIUI 14 with `boot-4.14.img` on initialized `/data` |
 | UI / touch / battery | works | cold boot to UI, touch events, charging; `/data` mounts after unlock |
-| Boot-only GPU (4.19) | works | ROM `vendor<slot>`/`system<slot>` loop-mounted ro from `super` at `on post-fs`; zero-copy on MIUI 14 and LineageOS 24; gralloc1 shim from ramdisk; no `/gpu-rescue` mappings on the normal path |
-| Boot-only GPU (4.14) | works on stock MIUI only | CPU readback (`Mali HWC2 GPU ready (CPU readback): Mali-G52; 2 scanout buffers, 1080x2400, EGL 1.4`); LOS24 vendor rejected (DDK mismatch) |
-| FBE v2 + metadata decryption | works | PIN-locked stock MIUI and clean-flashed LineageOS 24 (`/data` `dm-6`/`dm-8` f2fs 47 GB); keymaster 4.1 / beanpod, gatekeeper, TEE, fscrypt policy 2 |
-| Boot-control HAL | works | `libaera_boot_trim` at `/sbin`, preloaded only into `boot-hal-1-2`; VINTF 1.0/1.1/1.2; on LOS24 the staged MTK impl is exposed under `/vendor/lib64/hw` and the `.rc` resolves `/system/lib64` first |
-| Backup / restore / ZIP install | works (bring-up) | `boot.emmc.win` 64 MB + `.sha2`; ZIP returns `{"code":0}` |
+| Boot-only GPU (`boot.img`, 4.19) | works on LineageOS 24 only | ROM `vendor<slot>`/`system<slot>` loop-mounted ro from `super` at `on post-fs`; zero-copy on LineageOS 24; gralloc1 shim from ramdisk; no `/gpu-rescue` mappings on the normal path. Not supported on stock MIUI 14 (CPU-readback fallback observed there) |
+| Boot-only GPU (`boot-4.14.img`, 4.14) | works on stock MIUI 14 only | CPU readback (`Mali HWC2 GPU ready (CPU readback): Mali-G52; 2 scanout buffers, 1080x2400, EGL 1.4`); LOS24 vendor rejected (DDK mismatch) |
+| FBE v2 + metadata decryption | works | clean-flashed LineageOS 24 with `boot.img` (`/data` `dm-6` f2fs 47 GB) and stock MIUI 14 with `boot-4.14.img` (`/data` `dm-8` f2fs); PIN-locked stock MIUI during bring-up; keymaster 4.1 / beanpod, gatekeeper, TEE, fscrypt policy 2 |
+| Boot-control HAL | works | `libaera_boot_trim` at `/sbin`, preloaded only into `boot-hal-1-2`; VINTF 1.0/1.1/1.2; on LOS24 the staged MTK impl is exposed under `/vendor/lib64/hw` and the `.rc` resolves `/system/lib64` first; running on both lanes |
+| Backup / restore / ZIP install | works (bring-up + LOS24 release ZIP) | `boot.emmc.win` 64 MB + `.sha2`; ZIP returns `{"code":0}`; release `AERA-R1.0-Alpha-Unofficial-selene.zip` installed on-device via `aera flash` on LineageOS 24 and booted AERA |
 | MTP / exFAT / USB mass storage | works (bring-up) | FunctionFS `ffs.mtp`; kernel `exfat` driver; `exfat-fuse` disabled |
-| WiFi | works (scan/PONG verified; full release matrix open) | bring-up: `wlan0`, `PONG`, scan, DHCP, ping, DNS, HTTP; 2026-12-29 clean LOS24 and stock MIUI: calibration, `wlan0`, `PONG`, scan (13 APs on LOS24); fresh-`/data` socket-dir fix in `6ced88e` |
+| WiFi | works (scan verified; full release matrix open) | bring-up: `wlan0`, `PONG`, scan, DHCP, ping, DNS, HTTP; 2026-12-29 LineageOS 24 + `boot.img`: `wpa_cli` `PONG`, `DISCONNECTED`, scan APs; stock MIUI 14 + `boot-4.14.img`: AERA WiFi RPC/UI `enabled yes`, `state enabled`, scanned networks (manual `wpa_cli ping` → `Permission denied` on MIUI); fresh-`/data` socket-dir fix verified on both |
 | Adaptive UI | expected | logical 1440×3200 rendered to 1080×2400; `AERA_UI_ADAPTIVE_RESOLUTION := true` |
 | Audio | **not implemented** | silent fallback only (`aera-audio-null-bridge`); `aera-audio-bridge` not built; kernel ALSA card `mt6768-mt6358` present but no AERA integration. Optional per AERA wiki |
 | Mobile data | **not implemented** | intentional; `AERA_ENABLE_MOBILE_DATA` unset, no `aera-cellular-provider`; WiFi only |
@@ -94,8 +101,20 @@ to be mounted and creates `/data/vendor/wifi/wpa/sockets` and
 `wpa_supplicant`. On the previous release (`52519926371`) the same clean-flashed
 LOS24 `/data` showed the failure; with the dirs created manually, `wpa_cli -p
 /tmp/recovery/sockets -i wlan0 ping` returned `PONG`, `status` was
-`DISCONNECTED`, `scan` returned `OK` and 13 APs. The new release carries the fix
-in the ramdisk.
+`DISCONNECTED`, `scan` returned `OK` and 13 APs. The current release
+(`52547518639`) carries the fix in the ramdisk: on clean-flashed LineageOS 24
+with `boot.img` the same PONG/DISCONNECTED/scan check passed, and on stock MIUI
+14 with `boot-4.14.img` the dirs were created automatically (`wifi:wifi 0770`)
+and `aera wifi status` reported `enabled yes`, `state enabled` and scanned
+networks.
+
+On stock MIUI 14, AERA's own WiFi RPC/UI is the verified path: after
+`setprop sys.aera.wlan.up 1`, `wpa_supplicant` is running,
+`/tmp/recovery/sockets/wlan0` exists and `aera wifi status` lists networks.
+Manual `wpa_cli -p /tmp/recovery/sockets -i wlan0 ping` returned `Permission
+denied` on MIUI (observed on the MIUI 4.19 run) and `aera wifi scan` printed
+empty stdout on MIUI while `aera wifi status` still listed networks; do not use
+`wpa_cli` as the MIUI verification command.
 
 Note: `wpa_cli -i wlan0` without `-p` is not the AERA call path; it looks for
 `/data/vendor/wifi/wpa/sockets/wlan0`, where an old socket from Android's own
@@ -110,11 +129,25 @@ device tree (no recovery DTBO, stock 4.14 load addresses/cmdline), built by
 `tools/build-414-boot.py` and `prebuilt-414/`. `boot.img` is unchanged by that
 lane.
 
-- Stock MIUI 14 vendor/system: kernel boots, `/data` decrypts/mounts, boot HAL
-  runs, WiFi works (`wlan0`, `PONG`, `scan`), GPU comes up through the CPU
-  readback fallback (`dma-buf import 0 failed: 0x300c ... using readback`
-  because the 4.14 kernel rejects dma-buf import). The readback copies rows
-  straight into the mmap'd scanout buffer without the extra vertical flip.
+- Stock MIUI 14 vendor/system (release `52547518639`, 2026-12-29): kernel
+  `4.14.357+17-LittleSpammyMailman-2026.8.30-r` boots, `/data` decrypts/mounts
+  (`dm-8` f2fs with `checkpoint_merge`), boot HAL runs, ROM stages 1341 libs
+  (`ROM SDK 33, AERA SDK 36`), audio is silent fallback only, WiFi works via
+  AERA RPC/UI (`aera wifi status`: `enabled yes`, `state enabled`, scanned
+  networks; supplicant running; `/tmp/recovery/sockets/wlan0`), and GPU comes up
+  through the CPU readback fallback (`dma-buf import 0 failed: 0x300c ... using
+  readback` because the 4.14 kernel rejects dma-buf import). The readback copies
+  rows straight into the mmap'd scanout buffer without the extra vertical flip.
+  AERA Home rendered (`exp-414-miui-52547518639.png`).
+- Normal MIUI 14 boot with `boot-4.14.img`: works on initialized `/data`
+  (`aera reboot system` → host enumerated MTP `VID_2717&PID_FF40 | Redmi 10
+  2022` at ~80 s, stable past 150 s; USB debugging was off). After erasing
+  `userdata` + `md_udc` + `metadata`, the first normal boot fell back to
+  recovery (`vold: keystore2 Keystore generateKey returned service specific
+  error: -67`, `BootMonitor`) while MIUI created `/data` labels and
+  `/metadata/vold/metadata_encryption/{key,key_back}`; the next normal boot
+  reached MIUI. Do not run AERA WiFi on a freshly wiped MIUI `/data` before
+  MIUI's first normal boot.
 - LineageOS 24 vendor/system: kernel boots and `/data` mounts, but the GPU
   fails (`eglInitialize failed`, `uku_open: file /dev/mali0 is not of a
   compatible version (user 11.31, kernel 11.27)`). Do not use this lane on
@@ -122,7 +155,32 @@ lane.
 - `f4fa5ec` keeps `CLIENT_TARGET` on the 4.19 allocation (ION heap 11, the only
   zero-copy scanout allocation) and retries once without it when allocation
   fails, which is what the 4.14 kernel needs (heap 10 -> readback). 4.19 stays
-  zero-copy.
+  zero-copy on LineageOS 24.
+
+## Release `aera-selene-52547518639` verification (2026-12-29)
+
+- **LineageOS 24 + `boot.img` (4.19):** flashed to `boot_a` (sha256
+  `4975097f...`); normal Android boot; `fastboot reboot recovery` → AERA;
+  kernel `4.19.325-cip136-st20-dieD`, boot HAL running, `/data` `dm-6` f2fs,
+  zero-copy GPU, silent audio, WiFi `wpa_cli` PONG + scan, screenshot.
+- **Release ZIP on LineageOS 24:** `aera --timeout 180 flash
+  /tmp/aera-install.zip` → `Finished installing AERA!`, exit 0, patches
+  `boot_a`/`boot_b`; `adb reboot recovery` → AERA with same kernel/GPU.
+- **Stock MIUI 14 + `boot-4.14.img` (4.14):** flashed to `boot_a` (sha256
+  `ed558f6f...`); AERA recovery, `/data`, boot HAL, CPU-readback GPU, WiFi
+  RPC/UI, silent audio, screenshot; normal MIUI boot on initialized data.
+- **Not supported / out of lane:** `boot.img` (4.19) on stock MIUI 14 — AERA
+  runs, but normal MIUI boot fails: MIUI's fstab passes `checkpoint_merge`,
+  which 4.19.325 rejects (`F2FS-fs (dm-36): Unrecognized mount option
+  "checkpoint_merge" or missing value`) → vold mount fails →
+  `init_user0_failed` → Rescue Party/recovery; its GPU falls back to CPU
+  readback (`ion_alloc_fd failed (-19)`, `dma-buf import 0 failed: 0x300c ...
+  using readback`). `boot-4.14.img` on LineageOS 24 — GPU DDK mismatch.
+- **Known defect:** `aera format-data --confirm` fails while MIUI's `dm-8`
+  mapping is active (`make_f2fs ... /dev/block/mmcblk0p53 ... Error: In use by
+  the system!`); `aera wipe data` fails and `partition /data unmap` is not a
+  valid command. Workaround used for testing: `fastboot erase userdata`,
+  `erase md_udc`, `erase metadata`. Not fixed in this release.
 
 ## Audio check (2026-12-27, rechecked 2026-12-29)
 
@@ -154,8 +212,10 @@ Full detail and evidence pointers in [`docs/BRINGUP.md`](docs/BRINGUP.md).
 3. Decryption/settings: locked PIN/pattern, no-passcode, skip/failed unlock,
    early settings persistence and unlock-screen language/theme on the release
    build.
-4. fastbootd actual slot/partition state; harmless sideload test; format-data on
-   a sacrificial setup; secondary Android user; PC Connection/plugins.
+4. fastbootd actual slot/partition state; harmless sideload test; format-data
+   on a sacrificial setup (known to fail while MIUI's `dm-8` mapping is active —
+   `make_f2fs ... Error: In use by the system!`; not fixed); secondary Android
+   user; PC Connection/plugins.
 5. Audio: not implemented; needs compatible bridge/bootstrap, vendor audio HAL
    and policy/mixer paths, playback tests and Android audio check after leaving
    recovery.

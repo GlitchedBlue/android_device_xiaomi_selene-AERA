@@ -9,19 +9,21 @@ ramdisk.
 `tools/repack-aera.py` does that. The release ships two prebuilt lanes so most
 users do not need to repack at all:
 
-- `boot.img` — AERA ramdisk + dieD 4.19.325 kernel (default; stock MIUI 14 and
-  LineageOS 24 / 4.19 vendors),
+- `boot.img` — AERA ramdisk + dieD 4.19.325 kernel (LineageOS 24 / 4.19
+  vendors only),
 - `boot-4.14.img` — AERA ramdisk + LittleSpammyMailman 4.14.357 kernel (stock
-  MIUI 14 / 4.14 vendors only).
+  MIUI 14 only).
 
 ## What the kernel actually has to provide
 
 Four things matter. With the shipped dieD 4.19.325 kernel all four are present
-and the release works on both verified ROMs. With the shipped 4.14.357 kernel
-everything works on **stock MIUI 14 vendor** (GPU through CPU readback, WiFi
-in-tree); it does not give GPU acceleration against the LineageOS 24 r32p1
-userspace. With the stock 4.14.186 kernel, everything except the items called
-out below works -- verified on `4.14.186-perf-gd9116d4b45d4`.
+and the release works on **LineageOS 24** (Android 17, SDK 37); it is not
+supported on stock MIUI 14, whose fstab passes `checkpoint_merge` that 4.19.325
+rejects, and whose GPU falls back to CPU readback there. With the shipped
+4.14.357 kernel everything works on **stock MIUI 14** (GPU through CPU
+readback, WiFi in-tree); it does not give GPU acceleration against the
+LineageOS 24 r32p1 userspace. With the stock 4.14.186 kernel, everything except
+the items called out below works -- verified on `4.14.186-perf-gd9116d4b45d4`.
 
 | Requirement | Why | How to check |
 | --- | --- | --- |
@@ -44,8 +46,8 @@ The kernels:
 | Kernel | Kernel DDK | UK version | Result |
 | --- | --- | --- | --- |
 | stock `4.14.186` | `r26p0` | 11.27 | no release asset; rejects the LineageOS 24 r32p1 userspace (`user 11.31`); not tested against MIUI vendor with the readback backend; stock 4.14 has no in-tree WiFi |
-| `boot-4.14.img` — LittleSpammyMailman `4.14.357+17` | `r26p0` | 11.27 | works on stock MIUI 14 via **CPU readback**; fails on LineageOS 24 (`user 11.31, kernel 11.27`) |
-| `boot.img` — dieD `4.19.325` | `r32p1` | 11.38 | works on both: zero-copy on MIUI 14 and LineageOS 24 |
+| `boot-4.14.img` — LittleSpammyMailman `4.14.357+17` | `r26p0` | 11.27 | works on stock MIUI 14 (the only supported lane) via **CPU readback**; fails on LineageOS 24 (`user 11.31, kernel 11.27`) |
+| `boot.img` — dieD `4.19.325` | `r32p1` | 11.38 | works on LineageOS 24 with zero-copy; **not supported on stock MIUI 14** (MIUI normal boot fails on `checkpoint_merge`; GPU falls back to CPU readback there) |
 
 `/dev/mali0` will exist and the kernel logs a successful probe even when the
 DDK is too old -- the failure only shows up when the userspace opens the
@@ -55,7 +57,7 @@ The 4.14.357 kernel also rejects scanout dma-buf import
 (`dma-buf import 0 failed: 0x300c ... using readback`), so the Mali backend
 renders into an offscreen FBO, reads the pixels back and copies the rows into
 the mmap'd scanout buffer. `ro.aera.gpu.readback=1` forces that path on 4.19 for
-debugging; normal 4.19 boot stays zero-copy.
+debugging; normal 4.19 boot on LineageOS 24 stays zero-copy.
 
 ### WiFi: in-tree or matching modules
 
@@ -140,13 +142,13 @@ clean rollback; the known-good dual-boot rollback from the previous round is
 
 | Kernel | WiFi | GPU | Notes |
 | --- | --- | --- | --- |
-| dieD `4.19.325-cip136-st20-dieD` (`boot.img`, default) | yes (in-tree) | yes — zero-copy on stock MIUI 14 and LineageOS 24 (`r32p1`, UK 11.38) | default release kernel; boot-only ROM GPU stack verified on both vendors |
-| `4.14.357+17-LittleSpammyMailman-2026.8.30-r` (`boot-4.14.img`) | yes (in-tree; verified stock MIUI) | yes on **stock MIUI 14 vendor only** via CPU readback (`r26p0`, UK 11.27 matches MIUI userspace); fails on LOS24 vendor (`user 11.31, kernel 11.27`) | stock MIUI / 4.14 vendor only; never flash on LOS24 |
+| dieD `4.19.325-cip136-st20-dieD` (`boot.img`) | yes (in-tree; `wpa_cli` PONG/scan on LineageOS 24) | yes — zero-copy on LineageOS 24 (`r32p1`, UK 11.38); **not supported on stock MIUI 14** (normal boot fails on `checkpoint_merge`, GPU falls back to CPU readback) | LineageOS 24 / 4.19-vendor lane only |
+| `4.14.357+17-LittleSpammyMailman-2026.8.30-r` (`boot-4.14.img`) | yes (in-tree; stock MIUI 14, verified via AERA WiFi RPC/UI) | yes on **stock MIUI 14 only** via CPU readback (`r26p0`, UK 11.27 matches MIUI userspace); fails on LOS24 vendor (`user 11.31, kernel 11.27`) | stock MIUI 14 lane only; never flash on LOS24 |
 | stock `4.14.186-perf-gd9116d4b45d4` | no in stock image (needs matching modules) | no for LOS24 r32p1 userspace (`r26p0`, UK 11.27); UI/touch/MTP/fastbootd/exFAT/`/data` work with software canvas | reference only; not a release asset |
 
 A 4.14 kernel can run AERA fine, but a **4.19 vendor ROM** will not boot on a
 4.14 kernel: init comes up and `system_server` never starts. That is a vendor
-problem, not an AERA one -- use `boot-4.14.img` only with a 4.14 vendor (stock
-MIUI 14), and use `boot.img` (4.19) with a 4.19 vendor such as LineageOS 24.
+problem, not an AERA one -- use `boot-4.14.img` only with stock MIUI 14, and
+use `boot.img` (4.19) with a 4.19 vendor such as LineageOS 24.
 
 See [`KERNEL-4.14.md`](KERNEL-4.14.md) for the stock-4.14 source-level analysis.

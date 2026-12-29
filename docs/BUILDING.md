@@ -137,10 +137,11 @@ python3 tools/build-414-boot.py \
 
 `build-414-boot.py` reads `prebuilt-414/Image.gz`, `prebuilt-414/dtb.img` and
 the stock MIUI 14 device-tree/load-address settings, and pads to 67,108,864
-bytes. It does not modify `boot.img`. The 4.14 asset is for **stock MIUI 14 /
-4.14-compatible vendor ROMs only**; on LineageOS 24 (a 4.19 vendor) the GPU
-fails on the DDK version check. See `docs/KERNEL-4.14.md` and
-`docs/ANY-KERNEL.md`.
+bytes. It does not modify `boot.img`. The 4.14 asset is for **stock MIUI 14
+only**; on LineageOS 24 (a 4.19 vendor) the GPU fails on the DDK version check.
+The 4.19 `boot.img` is for LineageOS 24 / 4.19 vendors only and is not supported
+on stock MIUI 14 (normal boot fails on `checkpoint_merge`). See
+`docs/KERNEL-4.14.md` and `docs/ANY-KERNEL.md`.
 
 ## 4. Rebuild
 
@@ -230,8 +231,8 @@ A successful CI run publishes:
 
 | Asset | Purpose |
 | --- | --- |
-| `boot.img` | Default 4.19 AERA / dual-boot image (stock MIUI 14 and LineageOS 24 / 4.19 vendors) |
-| `boot-4.14.img` | 4.14 lane (LittleSpammyMailman 4.14.357) — stock MIUI 14 / 4.14-compatible vendors only |
+| `boot.img` | 4.19 AERA / dual-boot image for LineageOS 24 / 4.19 vendors only (not stock MIUI 14) |
+| `boot-4.14.img` | 4.14 lane (LittleSpammyMailman 4.14.357) — stock MIUI 14 only |
 | `AERA-R1.0-Alpha-Unofficial-selene.img` | Same image as `boot.img` under the product name |
 | `AERA-R1.0-Alpha-Unofficial-selene.zip` | AERA installer ZIP |
 | `gralloc.mt6768.so` | gralloc1 shim for the rescue-blob-store fallback |
@@ -258,7 +259,7 @@ to the commit subject so they do not launch an image build. A build commit must
 
 ### Any-kernel builds
 
-The release ships two kernels: dieD 4.19.325 (`boot.img`, default) and
-LittleSpammyMailman 4.14.357 (`boot-4.14.img`, stock MIUI only). To pair the
+The release ships two kernels: dieD 4.19.325 (`boot.img`, LineageOS 24 lane) and
+LittleSpammyMailman 4.14.357 (`boot-4.14.img`, stock MIUI 14 lane only). To pair the
 AERA ramdisk with another selene kernel, see [`ANY-KERNEL.md`](ANY-KERNEL.md)
 and [`KERNEL-4.14.md`](KERNEL-4.14.md).

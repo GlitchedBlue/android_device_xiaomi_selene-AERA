@@ -11,11 +11,13 @@ was not started and slot switching might fail — those are no longer true.
 | `AERA-Recovery/android_device_xiaomi_chiron-AERA` | AERA device-tree format, `AERA_*` build flags, product/lunch layout, output naming |
 | `PitchBlackRecoveryProject/android_device_xiaomi_selene-pbrp` | selene hardware: kernel/DTB/DTBO base, MTK HALs, fstab, `twrp.flags`, init scripts, crypto properties |
 
-The dieD 4.19.325 kernel, the separate LittleSpammyMailman 4.14.357
-`boot-4.14.img` lane, boot-only ROM GPU staging (zero-copy on 4.19, CPU readback
-on 4.14), connsys WLAN bring-up, boot-control ABI shim, boot HAL/data fixes for
-newer ROM vendors, fresh-`/data` WiFi socket directories, early settings and
-release CI are selene-specific work added after the initial port.
+The dieD 4.19.325 kernel (`boot.img`, LineageOS 24 lane), the separate
+LittleSpammyMailman 4.14.357 `boot-4.14.img` lane (stock MIUI 14 lane),
+boot-only ROM GPU staging (zero-copy on 4.19 + LineageOS 24, CPU readback on
+4.14 + stock MIUI 14), connsys WLAN bring-up, boot-control ABI shim, boot
+HAL/data fixes for newer ROM vendors, fresh-`/data` WiFi socket directories,
+early settings and release CI are selene-specific work added after the initial
+port.
 
 ## Key mappings
 
@@ -55,12 +57,13 @@ release CI are selene-specific work added after the initial port.
   (`teei_daemon`), FBE v2 + metadata encryption.
 - USB: MTK `musb-hdrc` + configfs; custom `init.recovery.usb.rc`; MTP over
   FunctionFS (`ffs.mtp`).
-- Kernel: default `boot.img` uses dieD `4.19.325-cip136-st20-dieD`, with
-  `CONFIG_WLAN_DRV_BUILD_IN=y` and Mali `r32p1` (UK 11.38), which satisfies
-  both the stock MIUI 14 r26p0 userspace and the LineageOS 24 r32p1 (UK 11.31)
-  userspace. The separate `boot-4.14.img` uses LittleSpammyMailman
-  `4.14.357+17` (in-tree gen4m WLAN, Mali r26p0 UK 11.27) with the stock MIUI
-  14 device tree; it is for stock MIUI / 4.14 vendors only.
+- Kernel: `boot.img` uses dieD `4.19.325-cip136-st20-dieD` (in-tree WLAN
+  `CONFIG_WLAN_DRV_BUILD_IN=y`, Mali `r32p1` UK 11.38) for **LineageOS 24**
+  (r32p1, UK 11.31 userspace). It is **not supported on stock MIUI 14**:
+  MIUI's fstab passes `checkpoint_merge`, which 4.19.325 rejects, so normal
+  boot fails, and its GPU falls back to CPU readback. `boot-4.14.img` uses
+  LittleSpammyMailman `4.14.357+17` (in-tree gen4m WLAN, Mali r26p0 UK 11.27)
+  with the stock MIUI 14 device tree, for **stock MIUI 14 only**.
 - Input: touch firmware and nodes staged from the stock vendor; `hbtp_vm`
   blacklisted so the active touch driver is used.
 
@@ -85,12 +88,14 @@ The GPU stack is taken from the phone's own ROM on every boot:
 5. `ro.aera.gpu.*` in `device.mk` points AERA's Mali backend at
    `/gpu/stock-vendor` and `/gpu/lib64`.
 
-Verified configurations: `boot.img` (4.19) on stock MIUI 14 and clean-flashed
-LineageOS 24 uses zero-copy (`Mali HWC2 GPU ready: Mali-G52 MC2; 2 shared
-buffers without readback; native fence disabled`). `boot-4.14.img` on stock
-MIUI 14 uses the CPU-readback fallback (`Mali HWC2 GPU ready (CPU readback)`);
-on LineageOS 24 its r26p0 DDK is rejected by the r32p1 userspace, which is why
-that lane is stock-MIUI-only.
+Verified configurations: `boot.img` (4.19) on clean-flashed LineageOS 24 uses
+zero-copy (`Mali HWC2 GPU ready: Mali-G52 MC2; 2 shared buffers without
+readback; native fence disabled`). `boot-4.14.img` on stock MIUI 14 uses the
+CPU-readback fallback (`Mali HWC2 GPU ready (CPU readback): Mali-G52; 2 scanout
+buffers, 1080x2400, EGL 1.4`); on LineageOS 24 its r26p0 DDK is rejected by the
+r32p1 userspace, which is why that lane is stock-MIUI-14-only. Stock MIUI 14 is
+not a `boot.img` target: 4.19.325 rejects MIUI's `checkpoint_merge` mount option
+on normal boot and its GPU falls back to CPU readback there.
 
 The rescue-partition blob store is only a fallback. `/sbin/libaera_boot_trim.so`
 is the scoped boot-control HAL ABI shim. The gralloc1 shim is built as
@@ -117,7 +122,7 @@ ship only gralloc0/4 and the Mali backend needs the gralloc1 shim.
 ## WLAN
 
 `AERA_ENABLE_WLAN := 1`. Both shipped kernels have an in-tree MTK WLAN driver:
-the default dieD 4.19 has `CONFIG_MTK_COMBO_WIFI=y` and
+dieD 4.19 (`boot.img`) has `CONFIG_MTK_COMBO_WIFI=y` and
 `CONFIG_WLAN_DRV_BUILD_IN=y`; the 4.14.357 lane kernel has in-tree `gen4m`
 (its `insmod` tries against MIUI's `.ko` files fail harmlessly with `Exec format
 error`). `wmt_loader`, `wmt_launcher`, the four connsys firmware/config files
@@ -142,14 +147,21 @@ DNS and HTTP through a phone hotspot; 5 GHz channels advertised. Verified on
 the 2026-12-27 boot-only image: calibration, `wlan0 registered`,
 `wpa_supplicant` running, socket `PONG`, scan returned 6 APs. No saved network
 was present, so `wpa_state=DISCONNECTED` was expected. Verified 2026-12-29 on
-stock MIUI 14 with both `boot.img` (4.19) and `boot-4.14.img`, and on
-clean-flashed LineageOS 24 with `boot.img` (4.19): `PING` → `PONG`, `scan` →
-`OK` (13 APs on LOS24 after the socket dirs were present).
+clean-flashed LineageOS 24 with `boot.img` (4.19, release `52547518639`):
+`wpa_cli -p /tmp/recovery/sockets -i wlan0 ping` → `PONG`, `status` →
+`DISCONNECTED`, `scan` → `OK` with APs. Verified 2026-12-29 on stock MIUI 14
+with `boot-4.14.img` (release `52547518639`): `wlan0` registered,
+`wpa_supplicant` running, `/tmp/recovery/sockets/wlan0` present, fresh-`/data`
+socket dirs created (`wifi:wifi`, `0770`), and AERA's WiFi RPC/UI (`aera wifi
+status`) reports `enabled yes`, `state enabled` and scanned networks. On MIUI,
+manual `wpa_cli ping` returned `Permission denied` and `aera wifi scan` printed
+empty stdout while `aera wifi status` listed networks; the AERA RPC/UI is the
+verified MIUI path.
 
 Still to test on the release build: saved-network auto-connect after reboot,
-off/on/off/on, disconnect/reconnect, MAC stability, Unicode/symbol credentials
-and Android WiFi after booting out of recovery. WPA3/SAE is untested and not in
-the advertised `key_mgmt`; WPA2-PSK is the verified mode.
+manual join, off/on/off/on, disconnect/reconnect, MAC stability, Unicode/symbol
+credentials and Android WiFi after booting out of recovery. WPA3/SAE is untested
+and not in the advertised `key_mgmt`; WPA2-PSK is the verified mode.
 
 ## Audio
 
@@ -176,10 +188,20 @@ needs.
 5. **Optional features:** mobile data requires a matching
    `aera-cellular-provider` and modem stack and is intentionally out of scope
    for this release.
-6. **4.14 lane scope:** `boot-4.14.img` is verified on stock MIUI 14 only. On
+6. **Lane scope:** `boot-4.14.img` is verified on stock MIUI 14 only. On
    LineageOS 24 (a 4.19 vendor) the GPU fails on the DDK version check; use
-   `boot.img`. Other 4.14-vendor custom ROMs were not tested.
-7. **Stale inline comments:** some older comments in
+   `boot.img`. `boot.img` (4.19) is verified on LineageOS 24 only; on stock MIUI
+   14 normal boot fails on `checkpoint_merge` and the GPU falls back to CPU
+   readback. Other 4.14-vendor custom ROMs were not tested.
+7. **`format-data` on MIUI-encrypted `/data`:** fails with `make_f2fs ...
+   /dev/block/mmcblk0p53 ... Error: In use by the system!` while MIUI's `dm-8`
+   mapping is active; `aera wipe data` fails and `partition /data unmap` is not
+   a valid command. Not fixed in this release.
+8. **Fresh MIUI `/data`:** let MIUI finish one normal boot before using AERA
+   WiFi; after erasing `userdata`/`md_udc`/`metadata` the first normal MIUI boot
+   with `boot-4.14.img` fell back to recovery (`BootMonitor`) and the next boot
+   succeeded.
+9. **Stale inline comments:** some older comments in
    `recovery/root/init.recovery.mt6768.rc` and
    `gralloc1_compat/Android.bp` still describe the pre-boot-only blob-store
    path. The functional scripts and this document are authoritative; clean the

@@ -5,6 +5,21 @@ release state live in [HANDOFF.md](../HANDOFF.md); the wiki checklist mapping is
 in [BRINGUP.md](BRINGUP.md). Entries are in the order they were written and are
 not edited when later work supersedes them.
 
+> **Later correction — 2026-12-29 (release `aera-selene-52547518639`).** The
+> entries below were written before the final release hardware pass and some
+> claims are superseded. The release has one image per lane: `boot.img` (4.19)
+> for LineageOS 24 (zero-copy GPU, `wpa_cli` PONG/scan) and `boot-4.14.img`
+> (4.14) for stock MIUI 14 only (CPU-readback GPU, WiFi via AERA RPC/UI).
+> `boot.img` (4.19) is **not** supported on stock MIUI 14: normal MIUI boot
+> fails because MIUI's fstab passes `checkpoint_merge`, which 4.19.325 rejects,
+> and its GPU falls back to CPU readback. On MIUI, manual `wpa_cli ping`
+> returned `Permission denied`; `aera wifi status` is the verified path. Stock
+> MIUI 14 with `boot-4.14.img` boots normally on initialized data; after a fresh
+> data wipe the first boot may return to recovery (`BootMonitor`) once. AERA
+> `format-data` fails on MIUI-encrypted `/data` (`Error: In use by the
+> system!`). See [`../HANDOFF.md`](../HANDOFF.md) and
+> [`../README.md`](../README.md) for the current, verified state.
+
 ---
 
 ---

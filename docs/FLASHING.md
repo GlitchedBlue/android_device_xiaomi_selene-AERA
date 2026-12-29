@@ -1,28 +1,32 @@
 # Flashing AERA on the Redmi 10 (selene)
 
 > **Read this first.** selene stores recovery in the **boot** partition. Each
-> release carries two boot images:
+> release carries one boot image per verified ROM lane:
 >
-> - **`boot.img`** — the default image with the dieD **4.19.325** kernel. Use it
->   on **stock MIUI 14** and on **LineageOS 24 (Android 17)** or any other
->   4.19-vendor ROM. One flash covers AERA, the installed ROM dual-boot and the
->   boot-only GPU stack. No rescue partition, blob store or extra script needs
->   to be flashed.
-> - **`boot-4.14.img`** — the **4.14 lane** (LittleSpammyMailman 4.14.357 kernel
->   + stock MIUI 14 device tree), for **stock MIUI 14 / 4.14-compatible ROM
->   vendors only**. Do **not** flash it on LineageOS 24: that is a 4.19 vendor,
->   `/data` mounts, but the GPU fails on the DDK version check (`user 11.31,
->   kernel 11.27`).
+> - **`boot.img`** — the **LineageOS 24 lane**, with the dieD **4.19.325**
+>   kernel. Use it on **LineageOS 24 (Android 17)** or another 4.19-vendor ROM.
+>   Do **not** use it on stock MIUI 14: normal boot fails because MIUI's fstab
+>   passes `checkpoint_merge`, which 4.19.325 rejects, and the GPU also falls
+>   back to CPU readback there. One flash covers AERA, the installed ROM
+>   dual-boot and the boot-only GPU stack. No rescue partition, blob store or
+>   extra script needs to be flashed.
+> - **`boot-4.14.img`** — the **stock MIUI 14 lane** (LittleSpammyMailman
+>   4.14.357 kernel + stock MIUI 14 device tree), for **stock MIUI 14 only**.
+>   Do **not** flash it on LineageOS 24: that is a 4.19 vendor; `/data` mounts,
+>   but the GPU fails on the DDK version check (`user 11.31, kernel 11.27`).
 >
 > Both are **dual-boot images**: the phone still boots the installed ROM
-> normally and only starts AERA when the bootloader asks for recovery. Keep a
-> backup of your current stock boot image anyway; it is the one thing that
-> always gets you out of a bad flash.
+> normally and only starts AERA when the bootloader asks for recovery. Normal
+> boot is verified on LineageOS 24 with `boot.img` and on stock MIUI 14 with
+> `boot-4.14.img` (initialized data; after a fresh MIUI data wipe the first
+> boot may return to recovery while MIUI creates its encryption metadata — boot
+> again). Keep a backup of your current stock boot image anyway; it is the one
+> thing that always gets you out of a bad flash.
 >
 > Current release:
 > [`aera-selene-52547518639`](https://github.com/GlitchedBlue/android_device_xiaomi_selene-AERA/releases/tag/aera-selene-52547518639)
-> — `boot.img` 67,108,864 bytes, sha256 `PENDING_BOOT_SHA`;
-> `boot-4.14.img` 67,108,864 bytes, sha256 `PENDING_414_SHA`.
+> — `boot.img` 67,108,864 bytes, sha256 `4975097f977074b0d87f145bc4dbbfd02000ebd3a7450b185b2cf05b228f20a4`;
+> `boot-4.14.img` 67,108,864 bytes, sha256 `ed558f6f3906dc485cdea462cc90135aacb0c4600e8ae26ff7e23251ddec8011`.
 
 ## Before you start
 
@@ -52,16 +56,17 @@
 
 Download the image for the ROM's kernel lane:
 
-- **`boot.img`** — default 4.19 image. Works on stock MIUI 14 and clean-flashed
-  LineageOS 24 (Android 17, SDK 37).
-- **`boot-4.14.img`** — 4.14 image, stock MIUI 14 / 4.14-compatible vendor only.
+- **`boot.img`** — 4.19 image. For clean-flashed LineageOS 24 (Android 17,
+  SDK 37) and other 4.19-vendor ROMs only.
+- **`boot-4.14.img`** — 4.14 image. For stock MIUI 14 only.
 
 Flash it to `boot_a`:
 
 ```bash
-fastboot flash boot_a boot.img        # stock MIUI 14 or LineageOS 24
-# or, on stock MIUI 14 / a 4.14-vendor ROM only:
-# fastboot flash boot_a boot-4.14.img
+# LineageOS 24 / 4.19-vendor ROM:
+fastboot flash boot_a boot.img
+# stock MIUI 14:
+fastboot flash boot_a boot-4.14.img
 ```
 
 The release also carries `AERA-R1.0-Alpha-Unofficial-selene.img`, which is the
@@ -83,8 +88,17 @@ fastboot --disable-verity --disable-verification flash vbmeta vbmeta.img
 ## Boot into Android
 
 Nothing special. Power on, or let the flash reboot it, and the installed ROM
-comes up. The image is a drop-in replacement for the stock boot image on the
-stock MIUI 14 / Android 13 layout and on LineageOS 24.
+comes up: LineageOS 24 with `boot.img`, stock MIUI 14 with `boot-4.14.img`.
+Both images are drop-in replacements for the matching ROM's boot image.
+
+On stock MIUI 14 with freshly wiped data, the first normal boot with
+`boot-4.14.img` may stop in recovery (`BootMonitor`) after a `keystore2
+generateKey ... -67` error while MIUI creates its encryption metadata. Boot the
+system again and it completes. Let MIUI finish one normal boot before using
+AERA WiFi on fresh data. Do not use `boot.img` (4.19) on stock MIUI 14: normal
+boot fails because MIUI's `fstab.mt6768` passes `checkpoint_merge`, which
+4.19.325 rejects (`F2FS-fs ... Unrecognized mount option "checkpoint_merge"`),
+so `/data` cannot be mounted and the boot falls to Rescue Party/recovery.
 
 ## Boot into recovery
 
@@ -116,10 +130,16 @@ the ROM.
 
 No rescue-partition blob store is needed for the GPU. The rescue partition is
 only a fallback if `super` parsing/mounting fails. The GPU path expects the
-ROM's `vendor` and `system` images inside `super`; stock MIUI 14 and
-clean-flashed LineageOS 24 are verified with `boot.img`, other layouts are
-untested. If the ROM lacks the expected Mali libraries AERA falls back to
-software rendering.
+ROM's `vendor` and `system` images inside `super`; clean-flashed LineageOS 24
+with `boot.img` (4.19) and stock MIUI 14 with `boot-4.14.img` (4.14) are
+verified, other layouts are untested. If the ROM lacks the expected Mali
+libraries AERA falls back to software rendering.
+
+GPU per lane: `boot.img` (4.19) on LineageOS 24 is the only zero-copy lane
+(`Mali HWC2 GPU ready: Mali-G52 MC2; 2 shared buffers without readback; native
+fence disabled`). Stock MIUI 14 with `boot-4.14.img` (4.14) uses the
+CPU-readback fallback below. Using `boot.img` on stock MIUI 14 is unsupported
+(normal boot fails on `checkpoint_merge`; GPU falls back to CPU readback).
 
 On a newer vendor (LineageOS 24, SDK 37), staging keeps the ROM's `libc++.so`
 (AERA's SDK 36 copy is older), exposes AERA's boot-control HAL under
@@ -144,13 +164,18 @@ userspace; use `boot.img` there.
 ## How the two live in one image
 
 `boot_a` holds the lane kernel plus a hybrid ramdisk: AERA's recovery ramdisk at
-the root, and the system's `/first_stage_ramdisk` alongside it.
+the root, and the system's `/first_stage_ramdisk` alongside it. This handoff is
+the same in both images, but the kernel must match the ROM's vendor lane
+(`boot.img` 4.19 for LineageOS 24; `boot-4.14.img` 4.14 for stock MIUI 14).
 
 - **Normal boot.** init bind-mounts the system's `/first_stage_ramdisk` over `/`
   before first stage, so the system's own init and fstab run and the ROM comes
   up. AERA's files are still there, just not the ones first stage reads.
+  Verified on LineageOS 24 with `boot.img` and on stock MIUI 14 with
+  `boot-4.14.img` (initialized data; first boot after a fresh MIUI wipe may
+  need a second boot).
 - **Recovery boot.** The mode check in init sends it to AERA, which uses the
-  recovery ramdisk at the root as usual.
+  recovery ramdisk at the root as usual. Verified on both lanes.
 
 The first-stage fstab is the system's, not AERA's. AERA's recovery fstab uses
 `avb=vbmeta_system` with `avb_keys=/avb/q-g` and lists only ext4; the system's
@@ -179,15 +204,28 @@ dual-boot rollback from this project is `AERA-selene-dualboot-dieD419.img`
   only `_a` was booted on hardware.
 - **Mobile data is not available.** WiFi is the only network path.
 - **WiFi release tests still open:** saved-network auto-connect after reboot,
-  off/on/off/on, disconnect/reconnect, MAC stability, Unicode/symbol credentials
-  and Android WiFi after recovery are not yet re-tested on this build. WPA2-PSK
-  and scan/PONG work; WPA3 is untested.
-- **4.14 lane is stock-MIUI-only.** `boot-4.14.img` is not for LineageOS 24 or
-  any 4.19 vendor.
+  manual join, off/on/off/on, disconnect/reconnect, MAC stability,
+  Unicode/symbol credentials and Android WiFi after recovery are not yet
+  re-tested on this build. On LineageOS 24 + `boot.img`, `wpa_cli` PONG/scan
+  work. On stock MIUI 14 + `boot-4.14.img`, use the AERA WiFi RPC/UI (`aera
+  wifi status`); manual `wpa_cli ping` returned `Permission denied` on MIUI.
+  WPA2-PSK is the verified mode; WPA3 is untested.
+- **Lane mismatch is unsupported.** `boot-4.14.img` is stock-MIUI-14-only and
+  is not for LineageOS 24 or any 4.19 vendor. `boot.img` (4.19) is for
+  LineageOS 24 / 4.19 vendors and is not supported on stock MIUI 14 (normal
+  boot fails on `checkpoint_merge`).
+- **`format-data` fails on MIUI-encrypted `/data`.** `aera format-data
+  --confirm` ends with `make_f2fs ... /dev/block/mmcblk0p53 ... Error: In use
+  by the system!` while MIUI's `dm-8` mapping is active; `aera wipe data` fails
+  and `partition /data unmap` is not a valid command. Not fixed in this
+  release.
+- **Fresh MIUI `/data` needs a normal boot first.** Let MIUI complete one
+  normal boot before using AERA WiFi on freshly wiped data; the first boot may
+  land back in recovery (`BootMonitor`), the next boot succeeds.
 - **`/sdcard` may be empty before user unlock** on an encrypted device; this is
   expected, AERA uses `/data/recovery` for early settings.
-- **Custom ROM `super` layouts other than LineageOS 24 are untested** for the
-  boot-only GPU parser.
+- **Other custom ROM `super` layouts are untested** for the boot-only GPU
+  parser.
 
 ## Troubleshooting
 
@@ -195,11 +233,15 @@ dual-boot rollback from this project is `AERA-selene-dualboot-dieD419.img`
 | --- | --- |
 | Black screen, no ADB | Kernel/DTB mismatch, or ramdisk too large for the 64 MiB boot partition |
 | Boots Android when you wanted recovery | The bootloader did not ask for recovery; use `adb reboot recovery`, `fastboot reboot recovery`, or hold Volume Up |
-| Boots AERA on a normal boot | The hybrid ramdisk lost its `first_stage_ramdisk`, so first stage never handed over to the system |
+| Boots AERA on a normal boot | The hybrid ramdisk lost its `first_stage_ramdisk`, so first stage never handed over to the system — or the wrong lane image is flashed (e.g. `boot.img` 4.19 on stock MIUI 14: `/data` fails on `checkpoint_merge` and falls to recovery) |
 | Stuck at splash | Missing HAL libs; capture `recovery.log` and `logcat` |
 | Software rendering / no `Mali HWC2 GPU ready` | `super` metadata/mount failure or missing ROM GPU libraries; check `/tmp/aera-gpu-boot.log`. On LineageOS 24 with `boot-4.14.img`, flash `boot.img` (4.19) instead |
 | `/data` will not mount on LineageOS 24 | Use the current release (boot-control HAL and `md_udc` fixes); see `docs/PORTING-NOTES.md` and `docs/BRINGUP.md` |
+| MIUI normal boot fails / returns to AERA with `checkpoint_merge` | You flashed `boot.img` (4.19) on stock MIUI 14; flash `boot-4.14.img` |
+| First MIUI boot after a data wipe returns to recovery | MIUI is creating its encryption metadata (`BootMonitor`); boot the system again |
 | WiFi `No such file or directory` on fresh `/data` | Use the current release: `aera-wlan-up.sh` creates the `wpa_ctrl` socket directories |
+| WiFi `wpa_cli` says `Permission denied` on MIUI | Expected on MIUI; use AERA's WiFi UI / `aera wifi status` RPC instead |
+| `format-data` fails with `Error: In use by the system!` | Known defect on MIUI-encrypted `/data` (active `dm-8`); not fixed in this release |
 | No sound in AERA | Expected: only the silent fallback bridge is built |
 | Fastboot rejects the image | AVB/verification still enabled; flash the stock `vbmeta.img` with verification disabled |
 | Flash wrote the wrong slot | Check `fastboot getvar current-slot`; only `boot_a` is tested |
