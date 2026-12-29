@@ -14,8 +14,9 @@
 # are deliberately not linked from the ROM: the driver namespace is linked to
 # the recovery process for those, and the driver must use the running linker's
 # copies or its malloc/file state would diverge from AERA's. The recovery's
-# ld-android.so, libdl_android.so and libc++.so are copied in afterwards for
-# the vendor libraries whose DT_NEEDED names them.
+# ld-android.so and libdl_android.so are copied in afterwards for the vendor
+# libraries whose DT_NEEDED names them. libc++.so is chosen by API level: see
+# the comment at that step below.
 #
 # Every link points inside /gpu, /gpu/stock-vendor, /gpu/stock-system or
 # /gpu-rescue, all listed in ro.aera.gpu.mali_permitted_paths. bionic checks
@@ -78,21 +79,69 @@ stage_dir() {
 stage_dir "$SYSTEM/lib64"
 stage_dir "$VENDOR/lib64"
 
-# The recovery image's own bionic pieces have to win over the ROM's. The stock
-# Android 13 ld-android.so and libdl_android.so are bootstrap copies that only
-# exist to load the runtime APEX; inside the driver namespace they resolve
-# __loader_* symbols to traps. The stock libc++.so in turn is older than the
-# libc++ the recovery's own HALs were built against. stage_dir linked the ROM's
-# ld-android.so and libc++.so into /gpu/lib64, so replace all three with real
-# copies of the running AERA libraries. rm -f first so cp never follows a
-# link into the read-only ROM mount.
-for lib in ld-android.so libdl_android.so libc++.so; do
+# The recovery image's own bionic pieces have to win over the ROM's ld-android
+# and libdl_android. The stock Android 13 ld-android.so and libdl_android.so are
+# bootstrap copies that only exist to load the runtime APEX; inside the driver
+# namespace they resolve __loader_* symbols to traps. stage_dir linked the ROM's
+# copies into /gpu/lib64, so replace both with real copies of the running AERA
+# libraries. rm -f first so cp never follows a link into the read-only ROM
+# mount.
+#
+# libc++.so is the one exception that depends on the ROM's API level:
+#
+#   * An older ROM (MIUI 14 / Android 13, SDK 33) ships a libc++ that is older
+#     than the one AERA's own HALs were built against, so AERA's libc++ must
+#     win, exactly like ld-android/libdl_android above.
+#   * A newer ROM (LineageOS 24 / Android 17, SDK 37) ships libraries that use
+#     symbols AERA's Android 16 libc++ does not export -- e.g. liblog.so needs
+#     _ZNSt3__113__hash_memoryEPKvm. Overwriting the ROM's libc++ with AERA's
+#     makes every vendor binary in the driver namespace fail to link, and the
+#     Mali backend reports only "EGL driver loading failed". Keep the ROM's
+#     libc++.so when its SDK is greater than AERA's.
+#
+# When the ROM's libc++ is kept, /gpu/lib64/libc++.so stays the symlink
+# stage_dir made, resolving under /gpu/stock-vendor or /gpu/stock-system, both
+# of which are listed in ro.aera.gpu.mali_permitted_paths.
+for lib in ld-android.so libdl_android.so; do
     if [ -f "/system/lib64/$lib" ]; then
         rm -f "/gpu/lib64/$lib"
         cp -f "/system/lib64/$lib" "/gpu/lib64/$lib"
         chmod 0644 "/gpu/lib64/$lib"
     fi
 done
+
+aera_sdk=$(getprop ro.build.version.sdk 2>/dev/null | tr -cd '0-9') || true
+rom_sdk=
+for prop in "$SYSTEM/build.prop" "$VENDOR/build.prop"; do
+    [ -f "$prop" ] || continue
+    rom_sdk=$(sed -n \
+        -e 's/^ro\.build\.version\.sdk=\([0-9][0-9]*\).*/\1/p' \
+        -e 's/^ro\.vendor\.build\.version\.sdk=\([0-9][0-9]*\).*/\1/p' \
+        "$prop" 2>/dev/null | tr -d '\r' | head -n 1) || true
+    [ -n "$rom_sdk" ] && break
+done
+
+use_rom_libcxx=0
+if [ -n "$rom_sdk" ] && [ -n "$aera_sdk" ]; then
+    case "$rom_sdk$aera_sdk" in
+        *[!0-9]*)
+            ;;
+        *)
+            if [ "$rom_sdk" -gt "$aera_sdk" ] && [ -e "/gpu/lib64/libc++.so" ]; then
+                use_rom_libcxx=1
+            fi
+            ;;
+    esac
+fi
+
+if [ "$use_rom_libcxx" = 1 ]; then
+    echo "libc++: ROM SDK $rom_sdk > AERA SDK $aera_sdk, keeping the ROM's libc++.so"
+elif [ -f "/system/lib64/libc++.so" ]; then
+    rm -f "/gpu/lib64/libc++.so"
+    cp -f "/system/lib64/libc++.so" "/gpu/lib64/libc++.so"
+    chmod 0644 "/gpu/lib64/libc++.so"
+    echo "libc++: ROM SDK ${rom_sdk:-unknown}, AERA SDK ${aera_sdk:-unknown}, using AERA's libc++.so"
+fi
 
 # libGLES_mali.so is the combined EGL/GLES driver; expose the usual sonames.
 for library in libGLESv1_CM.so libGLESv2.so libEGL.so; do
