@@ -1,20 +1,28 @@
 # Flashing AERA on the Redmi 10 (selene)
 
-> **Read this first.** selene stores recovery in the **boot** partition, and
-> this release is a **single `boot.img`** — one flash covers AERA, the installed
-> ROM dual-boot and the boot-only GPU stack. No rescue partition, blob store or
-> extra script needs to be flashed.
+> **Read this first.** selene stores recovery in the **boot** partition. Each
+> release carries two boot images:
 >
-> The image is a **dual-boot image**: it carries the system's kernel and a
-> hybrid ramdisk, so the phone still boots the installed ROM normally and only
-> starts AERA when the bootloader asks for recovery. Keep a backup of your
-> current stock boot image anyway; it is the one thing that always gets you out
-> of a bad flash.
+> - **`boot.img`** — the default image with the dieD **4.19.325** kernel. Use it
+>   on **stock MIUI 14** and on **LineageOS 24 (Android 17)** or any other
+>   4.19-vendor ROM. One flash covers AERA, the installed ROM dual-boot and the
+>   boot-only GPU stack. No rescue partition, blob store or extra script needs
+>   to be flashed.
+> - **`boot-4.14.img`** — the **4.14 lane** (LittleSpammyMailman 4.14.357 kernel
+>   + stock MIUI 14 device tree), for **stock MIUI 14 / 4.14-compatible ROM
+>   vendors only**. Do **not** flash it on LineageOS 24: that is a 4.19 vendor,
+>   `/data` mounts, but the GPU fails on the DDK version check (`user 11.31,
+>   kernel 11.27`).
+>
+> Both are **dual-boot images**: the phone still boots the installed ROM
+> normally and only starts AERA when the bootloader asks for recovery. Keep a
+> backup of your current stock boot image anyway; it is the one thing that
+> always gets you out of a bad flash.
 >
 > Current release:
-> [`aera-selene-52169419138`](https://github.com/GlitchedBlue/android_device_xiaomi_selene-AERA/releases/tag/aera-selene-52169419138)
-> — `boot.img` 67,108,864 bytes, sha256
-> `148EC6FFECCE9A47D40B96263D95B44EE5B2EC36E84ED08BA2567832707551004`.
+> [`aera-selene-52547518639`](https://github.com/GlitchedBlue/android_device_xiaomi_selene-AERA/releases/tag/aera-selene-52547518639)
+> — `boot.img` 67,108,864 bytes, sha256 `PENDING_BOOT_SHA`;
+> `boot-4.14.img` 67,108,864 bytes, sha256 `PENDING_414_SHA`.
 
 ## Before you start
 
@@ -42,16 +50,22 @@
 
 ## Flash
 
-Download `boot.img` from the release (or use a local build's
-`out/target/product/selene/boot.img`). The release also carries
-`AERA-R1.0-Alpha-Unofficial-selene.img`, which is the same image under the
-product name.
+Download the image for the ROM's kernel lane:
+
+- **`boot.img`** — default 4.19 image. Works on stock MIUI 14 and clean-flashed
+  LineageOS 24 (Android 17, SDK 37).
+- **`boot-4.14.img`** — 4.14 image, stock MIUI 14 / 4.14-compatible vendor only.
 
 Flash it to `boot_a`:
 
 ```bash
-fastboot flash boot_a boot.img
+fastboot flash boot_a boot.img        # stock MIUI 14 or LineageOS 24
+# or, on stock MIUI 14 / a 4.14-vendor ROM only:
+# fastboot flash boot_a boot-4.14.img
 ```
+
+The release also carries `AERA-R1.0-Alpha-Unofficial-selene.img`, which is the
+same image as `boot.img` under the product name, and the installer ZIP.
 
 If `current-slot` is not `_a`, the phone will boot the other slot, not this
 image. The verified path is slot `_a`; switching slots or flashing `boot_b` is
@@ -70,13 +84,14 @@ fastboot --disable-verity --disable-verification flash vbmeta vbmeta.img
 
 Nothing special. Power on, or let the flash reboot it, and the installed ROM
 comes up. The image is a drop-in replacement for the stock boot image on the
-stock MIUI 14 / Android 13 layout.
+stock MIUI 14 / Android 13 layout and on LineageOS 24.
 
 ## Boot into recovery
 
 Because recovery is in `boot`, the bootloader has to be told to ask for it:
 
 - From Android: `adb reboot recovery`
+- From fastboot: `fastboot reboot recovery` (works on this bootloader)
 - From fastboot: `fastboot reboot`, then hold **Volume Up** while booting
 - Power off, then hold **Volume Up + Power** until the AERA splash appears
 
@@ -84,7 +99,7 @@ The device reports `ro.boot.mode=recovery` when this works. Booting normally
 afterwards is just a reboot — AERA does not replace or uninstall anything in
 the ROM.
 
-## What the single `boot.img` contains
+## What the boot images contain
 
 - **AERA recovery** as the primary ramdisk.
 - **The installed system's first stage** under `/first_stage_ramdisk` (the
@@ -94,21 +109,42 @@ the ROM.
   loop-mounts them read-only at `/gpu/stock-vendor` and `/gpu/stock-system`, and
   stages the ROM's own libraries into `/gpu/lib64`. The gralloc1 shim is embedded
   in the ramdisk (`/sbin/gralloc.mt6768.so`, built as `libaera_gralloc1`).
+- **The lane kernel and device tree.** `boot.img` uses the dieD 4.19.325 kernel
+  with its matching DTBO/DTB. `boot-4.14.img` uses the LittleSpammyMailman
+  4.14.357 kernel with the stock MIUI 14 DTB, stock 4.14 load addresses and no
+  recovery DTBO.
 
 No rescue-partition blob store is needed for the GPU. The rescue partition is
 only a fallback if `super` parsing/mounting fails. The GPU path expects the
-stock ROM's `vendor` and `system` images inside `super`; a custom ROM with a
-different layout is untested, and if the ROM lacks the expected Mali libraries
-AERA falls back to software rendering.
+ROM's `vendor` and `system` images inside `super`; stock MIUI 14 and
+clean-flashed LineageOS 24 are verified with `boot.img`, other layouts are
+untested. If the ROM lacks the expected Mali libraries AERA falls back to
+software rendering.
+
+On a newer vendor (LineageOS 24, SDK 37), staging keeps the ROM's `libc++.so`
+(AERA's SDK 36 copy is older), exposes AERA's boot-control HAL under
+`/vendor/lib64/hw` when the ROM lacks it, resolves `/system/lib64` before
+`/vendor/lib64` in the boot HAL `.rc`, and mounts `/metadata` from `md_udc`.
 
 `device/xiaomi/selene/gralloc1_compat/` is the source of the shim;
 `selene-gpu-libraries.sh` does the library staging. See the README for the
 device evidence.
 
+## GPU on the 4.14 lane
+
+`boot-4.14.img` on stock MIUI 14 uses the CPU-readback fallback: `eglInitialize`
+works (EGL 1.4), the 4.14 kernel rejects dma-buf import, AERA renders to an
+offscreen FBO, reads back the pixels and copies the rows into the mmap'd scanout
+buffer (`Mali HWC2 GPU ready (CPU readback): Mali-G52; 2 scanout buffers,
+1080x2400, EGL 1.4`). It is slower than the 4.19 zero-copy path but fully
+functional on stock MIUI. On LineageOS 24 the 4.14 lane's GPU fails
+(`uku_open ... user 11.31, kernel 11.27`) because that vendor ships the r32p1
+userspace; use `boot.img` there.
+
 ## How the two live in one image
 
-`boot_a` holds the system's kernel plus a hybrid ramdisk: AERA's recovery
-ramdisk at the root, and the system's `/first_stage_ramdisk` alongside it.
+`boot_a` holds the lane kernel plus a hybrid ramdisk: AERA's recovery ramdisk at
+the root, and the system's `/first_stage_ramdisk` alongside it.
 
 - **Normal boot.** init bind-mounts the system's `/first_stage_ramdisk` over `/`
   before first stage, so the system's own init and fstab run and the ROM comes
@@ -136,39 +172,45 @@ dual-boot rollback from this project is `AERA-selene-dualboot-dieD419.img`
 
 ## Known limitations
 
-- **No audible sound.** The first release ships only AERA's silent fallback
-  bridge; audio is optional per the AERA wiki and not implemented for selene.
+- **No audible sound.** The release ships only AERA's silent fallback bridge
+  (`aera-audio-null-bridge`); audio is optional per the AERA wiki and not
+  implemented for selene. `aera-audio-bridge` is not built.
 - **Slot `_b` is untested.** The boot script handles the suffix in code, but
   only `_a` was booted on hardware.
 - **Mobile data is not available.** WiFi is the only network path.
 - **WiFi release tests still open:** saved-network auto-connect after reboot,
   off/on/off/on, disconnect/reconnect, MAC stability, Unicode/symbol credentials
   and Android WiFi after recovery are not yet re-tested on this build. WPA2-PSK
-  works; WPA3 is untested.
+  and scan/PONG work; WPA3 is untested.
+- **4.14 lane is stock-MIUI-only.** `boot-4.14.img` is not for LineageOS 24 or
+  any 4.19 vendor.
 - **`/sdcard` may be empty before user unlock** on an encrypted device; this is
   expected, AERA uses `/data/recovery` for early settings.
-- **Custom ROM `super` layouts are untested** for the boot-only GPU path.
+- **Custom ROM `super` layouts other than LineageOS 24 are untested** for the
+  boot-only GPU parser.
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 | --- | --- |
 | Black screen, no ADB | Kernel/DTB mismatch, or ramdisk too large for the 64 MiB boot partition |
-| Boots Android when you wanted recovery | The bootloader did not ask for recovery; use `adb reboot recovery` or hold Volume Up |
+| Boots Android when you wanted recovery | The bootloader did not ask for recovery; use `adb reboot recovery`, `fastboot reboot recovery`, or hold Volume Up |
 | Boots AERA on a normal boot | The hybrid ramdisk lost its `first_stage_ramdisk`, so first stage never handed over to the system |
 | Stuck at splash | Missing HAL libs; capture `recovery.log` and `logcat` |
-| Software rendering / no `Mali HWC2 GPU ready` | `super` metadata/mount failure or missing ROM GPU libraries; check `/tmp/aera-gpu-boot.log` |
-| `/data` will not mount | Decryption/keymaster issue; see `docs/PORTING-NOTES.md` and `docs/BRINGUP.md` |
-| No sound in AERA | Expected in this release: only the silent fallback bridge is built |
+| Software rendering / no `Mali HWC2 GPU ready` | `super` metadata/mount failure or missing ROM GPU libraries; check `/tmp/aera-gpu-boot.log`. On LineageOS 24 with `boot-4.14.img`, flash `boot.img` (4.19) instead |
+| `/data` will not mount on LineageOS 24 | Use the current release (boot-control HAL and `md_udc` fixes); see `docs/PORTING-NOTES.md` and `docs/BRINGUP.md` |
+| WiFi `No such file or directory` on fresh `/data` | Use the current release: `aera-wlan-up.sh` creates the `wpa_ctrl` socket directories |
+| No sound in AERA | Expected: only the silent fallback bridge is built |
 | Fastboot rejects the image | AVB/verification still enabled; flash the stock `vbmeta.img` with verification disabled |
 | Flash wrote the wrong slot | Check `fastboot getvar current-slot`; only `boot_a` is tested |
 
 ### The image is close to the partition limit
 
 The dual-boot image content is about 63.15 MiB of the 64 MiB `boot` partition
-and the released file is padded to 67,108,864 bytes. That leaves little ramdisk
-headroom, so adding large files to `recovery/root` can push it over and produce
-a black screen. Check the output size before flashing a locally built image.
+and the released files are padded to 67,108,864 bytes. That leaves little
+ramdisk headroom, so adding large files to `recovery/root` can push it over and
+produce a black screen. Check the output size before flashing a locally built
+image.
 
 ## Release evidence
 

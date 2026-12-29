@@ -11,9 +11,11 @@ was not started and slot switching might fail — those are no longer true.
 | `AERA-Recovery/android_device_xiaomi_chiron-AERA` | AERA device-tree format, `AERA_*` build flags, product/lunch layout, output naming |
 | `PitchBlackRecoveryProject/android_device_xiaomi_selene-pbrp` | selene hardware: kernel/DTB/DTBO base, MTK HALs, fstab, `twrp.flags`, init scripts, crypto properties |
 
-The dieD 4.19.325 kernel, boot-only ROM GPU staging, connsys WLAN bring-up,
-boot-control ABI shim, early settings and release CI are selene-specific work
-added after the initial port.
+The dieD 4.19.325 kernel, the separate LittleSpammyMailman 4.14.357
+`boot-4.14.img` lane, boot-only ROM GPU staging (zero-copy on 4.19, CPU readback
+on 4.14), connsys WLAN bring-up, boot-control ABI shim, boot HAL/data fixes for
+newer ROM vendors, fresh-`/data` WiFi socket directories, early settings and
+release CI are selene-specific work added after the initial port.
 
 ## Key mappings
 
@@ -53,8 +55,12 @@ added after the initial port.
   (`teei_daemon`), FBE v2 + metadata encryption.
 - USB: MTK `musb-hdrc` + configfs; custom `init.recovery.usb.rc`; MTP over
   FunctionFS (`ffs.mtp`).
-- Kernel: dieD `4.19.325-cip136-st20-dieD`, with `CONFIG_WLAN_DRV_BUILD_IN=y`
-  and Mali `r32p1` (UK 11.38) for the stock `r32p1` userspace.
+- Kernel: default `boot.img` uses dieD `4.19.325-cip136-st20-dieD`, with
+  `CONFIG_WLAN_DRV_BUILD_IN=y` and Mali `r32p1` (UK 11.38), which satisfies
+  both the stock MIUI 14 r26p0 userspace and the LineageOS 24 r32p1 (UK 11.31)
+  userspace. The separate `boot-4.14.img` uses LittleSpammyMailman
+  `4.14.357+17` (in-tree gen4m WLAN, Mali r26p0 UK 11.27) with the stock MIUI
+  14 device tree; it is for stock MIUI / 4.14 vendors only.
 - Input: touch firmware and nodes staged from the stock vendor; `hbtp_vm`
   blacklisted so the active touch driver is used.
 
@@ -69,16 +75,30 @@ The GPU stack is taken from the phone's own ROM on every boot:
    `losetup -o OFFSET -S SIZE -r` plus a read-only ext4/erofs mount.
 3. `selene-gpu-libraries.sh` links the ROM's libraries into `/gpu/lib64` and
    copies the ramdisk-embedded `/sbin/gralloc.mt6768.so` to `/gpu/lib64/hw/`.
-4. `ro.aera.gpu.*` in `device.mk` points AERA's Mali backend at
+   It keeps the ROM's `libc++.so` when the ROM SDK is newer than AERA's
+   (LineageOS 24 SDK 37 > AERA SDK 36); for older ROMs (MIUI 14, SDK 33) it
+   copies AERA's `libc++.so`. `ld-android.so` and `libdl_android.so` always come
+   from AERA.
+4. On a newer vendor the staged MTK boot HAL is exposed under
+   `/vendor/lib64/hw` when the ROM lacks one, and `/metadata` is mounted from
+   `md_udc`.
+5. `ro.aera.gpu.*` in `device.mk` points AERA's Mali backend at
    `/gpu/stock-vendor` and `/gpu/lib64`.
+
+Verified configurations: `boot.img` (4.19) on stock MIUI 14 and clean-flashed
+LineageOS 24 uses zero-copy (`Mali HWC2 GPU ready: Mali-G52 MC2; 2 shared
+buffers without readback; native fence disabled`). `boot-4.14.img` on stock
+MIUI 14 uses the CPU-readback fallback (`Mali HWC2 GPU ready (CPU readback)`);
+on LineageOS 24 its r26p0 DDK is rejected by the r32p1 userspace, which is why
+that lane is stock-MIUI-only.
 
 The rescue-partition blob store is only a fallback. `/sbin/libaera_boot_trim.so`
 is the scoped boot-control HAL ABI shim. The gralloc1 shim is built as
 `libaera_gralloc1` and must be staged into `recovery/root/sbin/gralloc.mt6768.so`
-before packing `boot.img`; CI does this and asserts it is present.
+before packing the images; CI does this and asserts it is present.
 
-Do not point `ro.aera.gpu.gralloc` at `gralloc.default.so`: selene's stock vendor
-ships only gralloc0/4 and the Mali backend needs the gralloc1 shim.
+Do not point `ro.aera.gpu.gralloc` at `gralloc.default.so`: selene's vendors
+ship only gralloc0/4 and the Mali backend needs the gralloc1 shim.
 
 ## Decryption and boot control
 
@@ -96,19 +116,35 @@ ships only gralloc0/4 and the Mali backend needs the gralloc1 shim.
 
 ## WLAN
 
-`AERA_ENABLE_WLAN := 1`. The dieD kernel has `CONFIG_MTK_COMBO_WIFI=y` and
-`CONFIG_WLAN_DRV_BUILD_IN=y`; `wmt_loader`, `wmt_launcher`, the four connsys
-firmware/config files and AERA's `wpa_supplicant` are in the ramdisk.
-`aera-wlan-up.sh --boot` waits for the launcher's `Calibration end` line before
-writing `/dev/wmtWifi`, avoiding the STP assert that the old
-`vendor.connsys.driver.ready` check hit. On-demand WLAN start runs the same
-script without `--boot`.
+`AERA_ENABLE_WLAN := 1`. Both shipped kernels have an in-tree MTK WLAN driver:
+the default dieD 4.19 has `CONFIG_MTK_COMBO_WIFI=y` and
+`CONFIG_WLAN_DRV_BUILD_IN=y`; the 4.14.357 lane kernel has in-tree `gen4m`
+(its `insmod` tries against MIUI's `.ko` files fail harmlessly with `Exec format
+error`). `wmt_loader`, `wmt_launcher`, the four connsys firmware/config files
+and AERA's `wpa_supplicant` are in the ramdisk. `aera-wlan-up.sh --boot` waits
+for the launcher's `Calibration end` line before writing `/dev/wmtWifi`,
+avoiding the STP assert that the old `vendor.connsys.driver.ready` check hit.
+On-demand WLAN start runs the same script without `--boot`.
+
+`wpa_cli`/`wpa_ctrl` clients bind their own local control socket under
+`/data/vendor/wifi/wpa/sockets`. A freshly formatted `/data` has no such
+directory until Android boots once, so the client failed with `No such file or
+directory` even though the supplicant was listening in
+`/tmp/recovery/sockets/wlan0`. Since `6ced88e`, `aera-wlan-up.sh` waits up to
+5 s for `/data` to be mounted and creates `/data/vendor/wifi/wpa/sockets` and
+`/data/misc/wifi/sockets` (`wifi:wifi`, `0770`) before starting the supplicant.
+Note that `wpa_cli -i wlan0` without `-p /tmp/recovery/sockets` is not AERA's
+path: it looks in `/data/vendor/wifi/wpa/sockets/wlan0`, where an old socket
+from Android's own supplicant may remain and return `Connection refused`.
 
 Verified during bring-up: `wlan0` up, `wpa_cli ping` → `PONG`, scan, DHCP, ping,
 DNS and HTTP through a phone hotspot; 5 GHz channels advertised. Verified on
 the 2026-12-27 boot-only image: calibration, `wlan0 registered`,
 `wpa_supplicant` running, socket `PONG`, scan returned 6 APs. No saved network
-was present, so `wpa_state=DISCONNECTED` was expected.
+was present, so `wpa_state=DISCONNECTED` was expected. Verified 2026-12-29 on
+stock MIUI 14 with both `boot.img` (4.19) and `boot-4.14.img`, and on
+clean-flashed LineageOS 24 with `boot.img` (4.19): `PING` → `PONG`, `scan` →
+`OK` (13 APs on LOS24 after the socket dirs were present).
 
 Still to test on the release build: saved-network auto-connect after reboot,
 off/on/off/on, disconnect/reconnect, MAC stability, Unicode/symbol credentials
@@ -117,13 +153,13 @@ the advertised `key_mgmt`; WPA2-PSK is the verified mode.
 
 ## Audio
 
-Not implemented in the first release. The kernel sees the ALSA card
-(`mt6768-mt6358`), but the ramdisk ships only `aera-audio-null-bridge` and
-`aera-artillery-audio`; `aera-audio-bridge` and `aera-audio-bootstrap` are not
-built. The null bridge logs `AERA audio: using silent fallback`; the UI and
-browser remain usable. This is the AERA wiki's supported no-audio path, not a
-crash. See README *Audio* and [`BRINGUP.md`](BRINGUP.md) for the evidence and
-what a future audio bring-up needs.
+Not implemented. The kernel sees the ALSA card (`mt6768-mt6358`), but the
+ramdisk ships only `aera-audio-null-bridge` and `aera-artillery-audio`;
+`aera-audio-bridge` and `aera-audio-bootstrap` are not built. The null bridge
+logs `AERA audio: using silent fallback`; the UI and browser remain usable.
+This is the AERA wiki's supported no-audio path, not a crash. See README *Audio*
+and [`BRINGUP.md`](BRINGUP.md) for the evidence and what a future audio bring-up
+needs.
 
 ## Release-test gaps / next work
 
@@ -140,11 +176,15 @@ what a future audio bring-up needs.
 5. **Optional features:** mobile data requires a matching
    `aera-cellular-provider` and modem stack and is intentionally out of scope
    for this release.
-6. **Stale inline comments:** some older comments in
+6. **4.14 lane scope:** `boot-4.14.img` is verified on stock MIUI 14 only. On
+   LineageOS 24 (a 4.19 vendor) the GPU fails on the DDK version check; use
+   `boot.img`. Other 4.14-vendor custom ROMs were not tested.
+7. **Stale inline comments:** some older comments in
    `recovery/root/init.recovery.mt6768.rc` and
    `gralloc1_compat/Android.bp` still describe the pre-boot-only blob-store
    path. The functional scripts and this document are authoritative; clean the
    comments in the next device-tree build.
 
 See [`BRINGUP.md`](BRINGUP.md) for the full wiki checklist comparison and
-[`KERNEL-4.14.md`](KERNEL-4.14.md) for the stock-kernel limitations.
+[`KERNEL-4.14.md`](KERNEL-4.14.md) for the 4.14 lane and stock-kernel
+limitations.

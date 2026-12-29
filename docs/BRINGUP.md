@@ -2,7 +2,7 @@
 
 This maps the AERA wiki's **Device bring-up** page
 (<https://aera-recovery.com/wiki/#bringup>) against the Xiaomi Redmi 10
-(`selene`) port as it stands for the first public release (AERA 16, `R1.0`,
+(`selene`) port at release `aera-selene-52547518639` (AERA 16, `R1.0`,
 Unofficial/Alpha). The wiki is the checklist; this page records status, the
 evidence behind it, and what is still open. Nothing below is claimed without a
 pointer to evidence or an explicit "not tested" label.
@@ -13,10 +13,10 @@ pointer to evidence or an explicit "not tested" label.
 | --- | --- | --- |
 | Starting point | done | TWRP/PBRP tree used only as hardware base; AERA format taken from chiron-AERA |
 | Build configuration | done | `AERA_BUILD_DEVICE` before `envsetup`; flags checked against their consumers |
-| Partitions / size | done, one gap | single `boot.img` 64 MiB budget; slot `_b` untested; custom-ROM `super` untested |
-| Decryption | done, partial re-test | FBE v2 + metadata verified during bring-up; locked/no-passcode paths open on release build |
-| Graphics & touch | done | boot-only ROM GPU path verified 2026-12-27; adaptive UI; touch works |
-| Wi-Fi | partial | scan + supplicant verified on boot-only image; full release connection matrix open |
+| Partitions / size | done, one gap | `boot.img` / `boot-4.14.img` 64 MiB budget; slot `_b` untested; stock MIUI 14 and LineageOS 24 `super` verified, other custom-ROM `super` untested |
+| Decryption | done, partial re-test | FBE v2 + metadata verified during bring-up and on clean-flashed LineageOS 24 (boot HAL/data fixes); locked/no-passcode paths open on release build |
+| Graphics & touch | done | 4.19 boot-only ROM GPU path (zero-copy) verified 2026-12-27 and 2026-12-29 on stock MIUI 14 and LineageOS 24; 4.14 lane on stock MIUI 14 only (CPU readback); adaptive UI; touch works |
+| Wi-Fi | partial | scan + supplicant verified on boot-only image and on stock MIUI 14 (4.19 + 4.14) and clean-flashed LineageOS 24 (4.19); fresh-`/data` socket-dir fix in release; full release connection matrix open |
 | Mobile data | **not implemented** | intentional; WiFi-only, no `aera-cellular-provider` |
 | Audio | **not implemented** (optional) | silent fallback only; kernel ALSA card present but no AERA bridge |
 | USB & PC | done, fastbootd re-test open | MTP, exFAT, USB init verified; fastbootd actual slot/partition state not re-tested in this pass |
@@ -28,11 +28,15 @@ pointer to evidence or an explicit "not tested" label.
 
 - Installed firmware recorded: stock MIUI 14 `V14.0.7.0.TKUMIXM` (Android 13),
   vendor tree Android 11 under an Android 16 recovery, stock test package
-  `selene_global_images_V12.5.20.0.RKUMIXM`.
-- Kernel: dieD `4.19.325-cip136-st20-dieD`, embedded in the release `boot.img`,
-  with the matching DTBO/DTB. The stock 4.14 kernel is documented separately in
-  [`KERNEL-4.14.md`](KERNEL-4.14.md); it cannot run GPU acceleration or (without
-  a matching module built from the same tree) WiFi.
+  `selene_global_images_V12.5.20.0.RKUMIXM`. Also tested with clean-flashed
+  LineageOS 24 (Android 17, SDK 37, 4.19 vendor).
+- Kernels: default `boot.img` = dieD `4.19.325-cip136-st20-dieD` with the
+  matching DTBO/DTB; separate `boot-4.14.img` = LittleSpammyMailman
+  `4.14.357+17` with the stock MIUI 14 device tree (no recovery DTBO, stock 4.14
+  load addresses). The 4.14 lane is for stock MIUI 14 / 4.14-compatible ROM
+  vendors only; on LineageOS 24 (4.19 vendor) its GPU fails the DDK version
+  check. The stock 4.14.186 kernel is reference material in
+  [`KERNEL-4.14.md`](KERNEL-4.14.md).
 - Partitions: A/B (`_a` tested, `_b` untested), virtual A/B, dynamic `super`
   (9,126,805,504 B) holding `system`, `vendor`, `product`.
 - Recovery lives in `boot` (`BOARD_USES_RECOVERY_AS_BOOT := true`). No
@@ -62,8 +66,10 @@ pointer to evidence or an explicit "not tested" label.
   `AERA_USE_FSCRYPT_POLICY := 2`.
 - CI is the canonical build (`.github/workflows/build-aera.yml`): fresh
   `ubuntu-24.04` runner, `AERA_BUILD_DEVICE=selene` before `envsetup`, both
-  shims built and staged into `recovery/root/sbin` before packing, artifact and
-  binary assertions, then a release tagged `aera-selene-<run id>`.
+  shims built and staged into `recovery/root/sbin` before packing, `boot.img`
+  built, `boot-4.14.img` built from the same ramdisk via
+  `tools/build-414-boot.py`, artifact and binary assertions, then a release
+  tagged `aera-selene-<run id>`.
 - Local build parity: `build-aera-selene.sh` now runs the same
   `m libaera_boot_trim libaera_gralloc1` + staging step before
   `mka adbd bootimage`.
@@ -72,10 +78,10 @@ pointer to evidence or an explicit "not tested" label.
 
 - Recovery-as-boot, boot header v2, kernel base `0x40078000`, page size 2048,
   ramdisk offset `0x07c08000`, tags offset `0x0bc08000`.
-- Physical budget is 64 MiB; the released `boot.img` is 67,108,864 bytes. The
-  dual-boot ramdisk content is roughly 63.15 MiB, leaving little headroom. The
-  tree drops `rclone` (`SELENE_RCLONE_OUT` trim rule) to stay inside it. Do not
-  raise the configured size to hide growth.
+- Physical budget is 64 MiB; the released `boot.img` and `boot-4.14.img` are
+  each 67,108,864 bytes. The dual-boot ramdisk content is roughly 63.15 MiB,
+  leaving little headroom. The tree drops `rclone` (`SELENE_RCLONE_OUT` trim
+  rule) to stay inside it. Do not raise the configured size to hide growth.
 - Fstab: recovery `recovery.fstab` plus vendor `fstab.mt6768` for decryption;
   `TARGET_RECOVERY_FSTAB` points at the tree's file. `total` logical partition
   entries use the real block paths and slot suffixes.
@@ -86,8 +92,9 @@ pointer to evidence or an explicit "not tested" label.
   `librecovery_fastboot`), but its actual slot/partition operations were not
   re-tested in this release pass. Bootloader `fastboot` flashing of `boot_a` was
   tested. No destructive partition tests were run.
-- Custom-ROM `super` layouts (different dynamic group layout, non-MIUI vendor)
-  are **untested** for the boot-only GPU parser.
+- Custom-ROM `super` layouts verified with `boot.img` (4.19): stock MIUI 14 and
+  clean-flashed LineageOS 24. Other custom-ROM layouts (different dynamic group
+  layout, other vendors) are **untested** for the boot-only GPU parser.
 
 ## Decryption and service ordering
 
@@ -107,10 +114,18 @@ pointer to evidence or an explicit "not tested" label.
 - Boot HAL is lazy-started; it is not listed in `init.recovery.mt6768.rc` as a
   `start` line. That is expected with the `<interface>` declarations.
 - Verified during bring-up: PIN-locked `/data` decrypts and mounts; FBE v2 +
-  metadata. Release-build gaps: re-test a locked PIN/pattern device and a
-  no-passcode device, skipping unlock, failed unlock, successful unlock and a
+  metadata. Verified 2026-12-29 on clean-flashed LineageOS 24 with `boot.img`
+  (4.19): the boot HAL runs and `/data` decrypts and mounts (the fixes in
+  `1ab0e9f` below). Release-build gaps: re-test a locked PIN/pattern device and
+  a no-passcode device, skipping unlock, failed unlock, successful unlock and a
   secondary Android user. Never write vendor keys, `persist` or encryption
   metadata as a speculative fix.
+- Newer-vendor fixes (`1ab0e9f`): `boot@1.2-service.rc` resolves
+  `/system/lib64` before `/vendor/lib64`; staging keeps the ROM's `libc++.so`
+  when the ROM SDK is newer than AERA's (SDK 37 > 36); the staged MTK boot HAL
+  is exposed under `/vendor/lib64/hw` when the ROM lacks one; `recovery.fstab`
+  mounts `/metadata` from `md_udc`; the HIDL service wait is bounded to 5 s.
+  CI asserts all of these in the staged root.
 - Wrong-credential handling and KeyMint keyblob upgrades were not exercised
   further in this pass.
 
@@ -148,14 +163,32 @@ pointer to evidence or an explicit "not tested" label.
   every gesture were not separately instrumented. Cold boot re-test: the
   2026-12-27 boot-only proof was a cold boot after renaming the blob store;
   touch was exercised then.
-- Kernel limitation: stock 4.14 has Mali r26p0 (UK 11.27) and the r32p1
-  userspace rejects it; software canvas only. See [`KERNEL-4.14.md`](KERNEL-4.14.md).
+- **2026-12-29 verification (release `52519926371` and the current release):**
+  - `boot.img` (4.19) on stock MIUI 14 and on clean-flashed LineageOS 24
+    (Android 17, SDK 37): zero-copy,
+    `Mali HWC2 GPU ready: Mali-G52 MC2; 2 shared buffers without readback;
+    native fence disabled`; AERA Home rendered
+    (`exp-419-los24-cleanflash.png`, `exp-419-miui-new.png`).
+  - `boot-4.14.img` on stock MIUI 14: the kernel's r26p0 (UK 11.27) DDK matches
+    MIUI's r26p0-era userspace, `eglInitialize` succeeds (EGL 1.4), dma-buf
+    import is rejected (`dma-buf import 0 failed: 0x300c ... using readback`),
+    and the backend renders through the CPU-readback path:
+    `Mali HWC2 GPU ready (CPU readback): Mali-G52; 2 scanout buffers, 1080x2400,
+    EGL 1.4` (`exp-414-miui-2.png`).
+  - `boot-4.14.img` on LineageOS 24 vendor is **out of scope**: the kernel boots
+    and `/data` mounts, but the r32p1 (UK 11.31) userspace rejects the r26p0
+    kernel (`eglInitialize failed`, `uku_open ... (user 11.31, kernel 11.27)`).
+    Use `boot.img` there.
+- Kernel limitation: the stock 4.14.186 kernel has no in-tree WiFi and its
+  r26p0 DDK rejects the LineageOS 24 r32p1 userspace; the 4.14 release lane is
+  `boot-4.14.img` for stock MIUI 14 only. See [`KERNEL-4.14.md`](KERNEL-4.14.md).
 
 ## Wi-Fi
 
-- `AERA_ENABLE_WLAN := 1` in `aera_selene.mk`. Kernel: dieD 4.19 with
-  `CONFIG_MTK_COMBO_WIFI=y` and `CONFIG_WLAN_DRV_BUILD_IN=y`; in-tree driver, so
-  no recovery-side module load is needed on the shipped kernel.
+- `AERA_ENABLE_WLAN := 1` in `aera_selene.mk`. Kernels: dieD 4.19 (`boot.img`)
+  with `CONFIG_MTK_COMBO_WIFI=y` and `CONFIG_WLAN_DRV_BUILD_IN=y`; the 4.14
+  lane (`boot-4.14.img`) has in-tree `gen4m`. Both are in-tree, so no
+  recovery-side module load is needed on the shipped kernels.
 - Ramdisk ships `wmt_loader`, `wmt_launcher`, the connsys firmware/config files
   and AERA's `wpa_supplicant`/`wpa_cli`/`dhcptool`.
   `init.recovery.wifi.rc` runs `aera-wlan-up.sh --boot`, which waits for the
@@ -171,6 +204,18 @@ pointer to evidence or an explicit "not tested" label.
   registered, `wpa_supplicant` running, control socket `PONG`, `wpa_cli scan`
   returned 6 APs. No saved network was present, so `wpa_state=DISCONNECTED` was
   expected.
+- Verified 2026-12-29: stock MIUI 14 with `boot.img` (4.19) and
+  `boot-4.14.img`: `wpa_cli -p /tmp/recovery/sockets -i wlan0 ping` → `PONG`,
+  `scan` → `OK`. Clean-flashed LineageOS 24 with `boot.img` (4.19): same PONG/OK
+  and 13 APs after bringing `wlan0` up.
+- Fresh-`/data` socket-dir fix (`6ced88e`): on clean-flashed LineageOS 24 the
+  control-socket client initially failed with `No such file or directory`
+  because `/data/vendor/wifi/wpa/sockets` did not exist until Android had booted
+  once. `aera-wlan-up.sh` now waits up to 5 s for `/data` and creates
+  `/data/vendor/wifi/wpa/sockets` and `/data/misc/wifi/sockets` (`wifi:wifi`,
+  `0770`) before starting `wpa_supplicant`. The current release carries the
+  fix. `wpa_cli -i wlan0` without `-p` is not AERA's path and may hit a stale
+  socket from Android's supplicant.
 - **Open release-test matrix** (wiki requires these explicitly):
   - saved-network auto-connect after reboot;
   - manual connection on the release build;
@@ -199,10 +244,11 @@ pointer to evidence or an explicit "not tested" label.
 
 ## Audio
 
-- **Not implemented in the first release; AERA's optional no-audio path is
-  used.** Wiki: audio is optional, and a device without working sound must not
-  lose browsing because the stack is missing.
-- Device evidence (2026-12-27): `/proc/asound/cards` shows `mt6768-mt6358`;
+- **Not implemented; AERA's optional no-audio path is used.** Wiki: audio is
+  optional, and a device without working sound must not lose browsing because
+  the stack is missing.
+- Device evidence (2026-12-27, rechecked 2026-12-29 on LineageOS 24 and stock
+  MIUI): `/proc/asound/cards` shows `mt6768-mt6358`;
   `/dev/snd/controlC0` and `pcmC0D*` exist. The ramdisk ships only
   `aera-audio-null-bridge` and `aera-artillery-audio`. `aera-audio-bridge` and
   `aera-audio-bootstrap` are not built or shipped. Starting the null bridge
@@ -262,11 +308,13 @@ pointer to evidence or an explicit "not tested" label.
 
 - Build status `Unofficial`, build type `Alpha`, maintainer `Blu`. A public
   repository does not make the device officially supported; the README says so.
-- CI publishes per-run artifacts from the finished build: `boot.img`,
-  `AERA-R1.0-Alpha-Unofficial-selene.img` (same image under the product name),
-  `AERA-R1.0-Alpha-Unofficial-selene.zip` and `gralloc.mt6768.so`. SHA-256 is
-  computed from the actual files; the ZIP's own artifact hash is not copied from
-  an earlier build. The release tag is `aera-selene-<run id>`.
+- CI publishes per-run artifacts from the finished build: `boot.img` (4.19
+  default), `boot-4.14.img` (4.14 lane, stock MIUI only),
+  `AERA-R1.0-Alpha-Unofficial-selene.img` (same image as `boot.img` under the
+  product name), `AERA-R1.0-Alpha-Unofficial-selene.zip` and
+  `gralloc.mt6768.so`. SHA-256 is computed from the actual files; the ZIP's own
+  artifact hash is not copied from an earlier build. The release tag is
+  `aera-selene-<run id>`.
 - CI asserts the built recovery root carries both shims, the gralloc shim
   exports `HMI`, the boot HAL `.rc` preloads `/sbin/libaera_boot_trim.so`, the
   GPU patch markers are in the binary and the manifest has `@1.2`; the release
@@ -279,10 +327,17 @@ pointer to evidence or an explicit "not tested" label.
   recovery boot, boot-only GPU with blob store removed, battery charging, input
   events, `/data` (dm-6 f2fs, 47 GB with ~23 GB free), Wi-Fi scan and supplicant
   socket.
+- Tested on 2026-12-29 (`52519926371` and current release): `boot.img` on
+  stock MIUI 14 and clean-flashed LineageOS 24 (boot HAL, `/data`, zero-copy GPU,
+  WiFi PONG/scan); `boot-4.14.img` on stock MIUI 14 (CPU-readback GPU, boot HAL,
+  `/data`, WiFi PONG/scan; `boot-4.14.img` tried on LOS24 vendor and documented
+  as out of scope). Normal boot handoff after flashing verified; BCB `misc`
+  entry and `fastboot reboot recovery` verified.
 - Still open on the release artifact: full Wi-Fi matrix above, slot `_b`,
   fastbootd state, sideload smoke test, format-data on a sacrificial setup,
-  secondary user, no-passcode/locked-user settings and audio (not implemented).
-  Format-data is destructive and was not run on the daily driver.
+  secondary user, no-passcode/locked-user settings, 4.14 lane on non-MIUI
+  4.14 vendors, and audio (not implemented). Format-data is destructive and was
+  not run on the daily driver.
 - Plugins, update detection, root target inspection and PC Connection were not
   exercised; Root Manager is off.
 
@@ -310,15 +365,19 @@ Missing `logcat` output can mean `logd` was not packaged; check
 ## What to do next (in order)
 
 1. Run the release Wi-Fi matrix and record pass/fail per item.
-2. Test slot `_b` only if you are prepared to recover `boot_b`; otherwise keep
+2. Confirm the fresh-`/data` socket-dir fix on the current release: remove
+   `/data/vendor/wifi/wpa/sockets` and `/data/misc/wifi/sockets`, bring WLAN up,
+   and verify the script recreates both (`wifi:wifi`, `0770`) and `wpa_cli -p
+   /tmp/recovery/sockets -i wlan0 ping` returns `PONG`.
+3. Test slot `_b` only if you are prepared to recover `boot_b`; otherwise keep
    `_a` as the documented supported slot.
-3. Re-test locked-PIN, no-passcode and early-settings persistence on the release
+4. Re-test locked-PIN, no-passcode and early-settings persistence on the release
    build.
-4. Optional audio bring-up: package a compatible AERA bridge/bootstrap and
+5. Optional audio bring-up: package a compatible AERA bridge/bootstrap and
    vendor MTK audio HAL policy, then run playback tests and an Android audio
    check after leaving recovery.
-5. Fastbootd slot/partition state and a harmless sideload test.
-6. Mobile data remains a separate, larger optional effort requiring a cellular
+6. Fastbootd slot/partition state and a harmless sideload test.
+7. Mobile data remains a separate, larger optional effort requiring a cellular
    provider.
 
 See [`../HANDOFF.md`](../HANDOFF.md) for the current release record and

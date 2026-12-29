@@ -1708,3 +1708,76 @@ and the `gralloc.mt6768.so` shim). Original blob-store libc++ is kept as
 `recovered-temp/blobstore`. `AERA-selene-dualboot-dieD419.img` remains the
 rollback boot image in `boot_a`; stock rollback `boot_stock_1116.img` is
 untouched.
+
+## 2026-12-29: 4.14 lane, clean LineageOS 24, boot HAL/data and WiFi fixes
+
+Two boot images are now published per release. `boot.img` is the default image
+with the 4.19.325 kernel (prebuilt attributed to `creativchic`, replacing the
+earlier dieD credit). `boot-4.14.img` pairs the same AERA ramdisk with the
+LittleSpammyMailman `4.14.357+17-LittleSpammyMailman-2026.8.30-r` kernel and the
+stock MIUI 14 device tree (no recovery DTBO, stock 4.14 load addresses). The
+4.14 lane is for stock MIUI 14 / 4.14-compatible ROM vendors only.
+
+Kernel facts measured from the images: the 4.19 kernel reports Mali `r32p1`
+(UK 11.38) and is the only kernel with `CONFIG_WLAN_DRV_BUILD_IN=y`; the 4.14
+lane kernel reports Mali `r26p0` (UK 11.27) and has in-tree `gen4m` WiFi.
+Stock MIUI 14 userspace is r26p0 (UK 11.27), LineageOS 24 userspace is r32p1
+(UK 11.31). That split is why 4.19 works on both vendors, 4.14 works on stock
+MIUI 14 only, and `boot-4.14.img` on LOS24 fails with `eglInitialize failed` /
+`uku_open: file /dev/mali0 is not of a compatible version (user 11.31, kernel
+11.27)` (the kernel boots and `/data` mounts).
+
+### Boot HAL and `/data` on LineageOS 24 (`1ab0e9f`)
+
+On clean-flashed LOS24 (Android 17, SDK 37) the stock boot-control HAL failed
+to start and recovery hung in
+`fscrypt_mount_metadata_encrypted -> cp_needsCheckpoint -> BootControlClient::WaitForService`.
+Fixes: keep the ROM's SDK 37 `libc++.so` during GPU staging; resolve
+`/system/lib64` before `/vendor/lib64` in `boot@1.2-service.rc`; expose the
+staged MTK `android.hardware.boot@1.0-impl-1.2-mtkimpl.so` under
+`/vendor/lib64/hw` when the ROM lacks one; mount `/metadata` from `md_udc`;
+bound the HIDL `getService` wait to 5 s. Verified on LOS24: boot HAL `running`,
+`/data` decrypted and mounted, `Mali HWC2 GPU ready: Mali-G52 MC2; 2 shared
+buffers without readback; native fence disabled`, UI rendered.
+
+### 4.14 lane and GPU backend commits
+
+- `50c4d9d` 4.14 lane (`prebuilt-414/`, `tools/build-414-boot.py`), `fd739a2`
+  libc++ selection by ROM SDK, `46dc406` CI concurrency, `f4fa5ec` keep
+  `CLIENT_TARGET` on 4.19 (ION heap 11, zero-copy) and retry allocation without
+  it for 4.14 (heap 10).
+- `784280d` CPU-readback fallback: the 4.14 kernel rejects scanout dma-buf import
+  (`dma-buf import 0 failed: 0x300c ... using readback`), so the backend renders
+  into an offscreen FBO, calls `glReadPixels` and copies the rows into the
+  mmap'd scanout buffer. `047fec4` removed an extra vertical flip.
+- Verified on stock MIUI 14: `Mali HWC2 GPU ready (CPU readback): Mali-G52;
+  2 scanout buffers, 1080x2400, EGL 1.4`, `/data` decrypted/mounted, boot HAL
+  running, WiFi `PONG`/`OK`. `boot.img` (4.19) on stock MIUI 14 stayed
+  zero-copy.
+
+### WiFi on fresh `/data` (`6ced88e`)
+
+`wpa_cli`/`wpa_ctrl` clients bind their local control socket under
+`/data/vendor/wifi/wpa/sockets`. A freshly formatted `/data` lacks that
+directory until Android boots once, so the client failed with `No such file or
+directory` even though AERA's `wpa_supplicant` was listening in
+`/tmp/recovery/sockets/wlan0`. Manual `mkdir -p` + `chown wifi:wifi` +
+`chmod 0770` fixed `PING` -> `PONG` and `scan` -> `OK` (13 APs) on LOS24.
+`aera-wlan-up.sh` now waits up to 5 s for `/data` and creates
+`/data/vendor/wifi/wpa/sockets` and `/data/misc/wifi/sockets` (`wifi:wifi`,
+`0770`) before starting the supplicant. `wpa_cli -i wlan0` without `-p` is not
+AERA's path and can hit a stale Android socket returning `Connection refused`.
+
+### Other verified state and docs corrections
+
+- Release `52519926371` (4.19 + 4.14 assets) verified on stock MIUI 14 and
+  clean-flashed LOS24; release `52547518639` adds the fresh-`/data` WiFi
+  socket-dir fix.
+- `fastboot reboot recovery` works on this bootloader (earlier notes wrongly
+  said it did not); it also sets the MTK RTC recovery flag, so the 2048-byte
+  BCB `misc` image (`boot-recovery` + `fastboot reboot`) remains the quiet test
+  entry. Normal `fastboot reboot` hands off to the installed ROM.
+- Audio remains AERA's silent fallback only (`aera-audio-null-bridge`, no
+  `aera-audio-bridge`); mobile data remains intentionally absent.
+- Credits: the 4.19.325 kernel prebuilt is attributed to `creativchic` (README
+  keeps ILYESwsa, AzzyC and C for the AERA tree heritage).

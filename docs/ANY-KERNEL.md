@@ -1,60 +1,87 @@
 # Running AERA on any kernel
 
 AERA's recovery is a userspace. It talks to the kernel through standard
-interfaces -- block devices, FUSE, FunctionFS, netlink, DRM -- so the same
-ramdisk boots on 4.14 and 4.19 kernels, on a stock Xiaomi kernel or a custom
-one. This is the "any kernel" path: keep the kernel you want, replace the
+interfaces -- block devices, FUSE, FunctionFS, netlink, framebuffer -- so the
+same ramdisk boots on 4.14 and 4.19 kernels, on a stock Xiaomi kernel or a
+custom one. This is the "any kernel" path: keep the kernel you want, replace the
 ramdisk.
 
-`tools/repack-aera.py` does that.
+`tools/repack-aera.py` does that. The release ships two prebuilt lanes so most
+users do not need to repack at all:
+
+- `boot.img` — AERA ramdisk + dieD 4.19.325 kernel (default; stock MIUI 14 and
+  LineageOS 24 / 4.19 vendors),
+- `boot-4.14.img` — AERA ramdisk + LittleSpammyMailman 4.14.357 kernel (stock
+  MIUI 14 / 4.14 vendors only).
 
 ## What the kernel actually has to provide
 
 Four things matter. With the shipped dieD 4.19.325 kernel all four are present
-and the release works. With a stock 4.14 kernel, everything except the items
-called out below works -- verified on `4.14.186-perf-gd9116d4b45d4`.
+and the release works on both verified ROMs. With the shipped 4.14.357 kernel
+everything works on **stock MIUI 14 vendor** (GPU through CPU readback, WiFi
+in-tree); it does not give GPU acceleration against the LineageOS 24 r32p1
+userspace. With the stock 4.14.186 kernel, everything except the items called
+out below works -- verified on `4.14.186-perf-gd9116d4b45d4`.
 
 | Requirement | Why | How to check |
 | --- | --- | --- |
-| Mali DDK at least as new as the vendor userspace | `libGLES_mali.so` calls into `/dev/mali0`; a kbase older than the userspace's is rejected with `Kernel DDK version %s` + `EINVAL`, and there is no software fallback | `dmesg \| grep 'Kernel DDK version'` |
-| A WLAN driver in the kernel or matching modules | `wlan0` must exist before `wpa_supplicant` can do anything. The stock 4.14 image has **no** in-kernel WLAN driver; MIUI gets `wlan0` from ROM modules built for its own kernel | `ls /sys/class/net` |
+| Mali DDK at least as new as the vendor userspace | `libGLES_mali.so` calls into `/dev/mali0`; a kbase older than the userspace's is rejected with `Kernel DDK version %s` + `EINVAL` | `dmesg \| grep 'Kernel DDK version'` |
+| A WLAN driver in the kernel or matching modules | `wlan0` must exist before `wpa_supplicant` can do anything. Stock 4.14.186 has **no** in-kernel WLAN driver; MIUI gets `wlan0` from ROM modules built for its own kernel | `ls /sys/class/net` |
 | FunctionFS (`CONFIG_USB_CONFIGFS_F_FS`) | MTP and fastbootd are FunctionFS gadgets, not the kernel `f_mtp`/`f_fastboot` functions | `mount \| grep functionfs` |
 | exFAT in the kernel (`CONFIG_EXFAT_FS`) or FUSE | AERA sets `TW_NO_EXFAT_FUSE := true`, so an exFAT card needs the kernel driver | `grep exfat /proc/filesystems` |
 
 ### The GPU version rule
 
-The vendor userspace on selene is Mali **r32p1, UK version 11.31**. The kernel
-DDK must be **>= 11.31**:
+The vendor userspace differs between the two verified ROMs:
 
-| Kernel DDK | UK version | Result |
+| Vendor | Mali userspace | Needs kernel DDK |
 | --- | --- | --- |
-| `r26p0` (`mali_bifrost/mali-r25p0`) | 11.27 | `EINVAL`, no GPU |
-| `r32p1` (`mali_valhall/mali-r32p1`) | 11.38 | works |
+| Stock MIUI 14 (`V14.0.7.0.TKUMIXM`) | r26p0 (`UK 11.27`) | >= 11.27 |
+| LineageOS 24 (Android 17, SDK 37) | r32p1 (`UK 11.31`) | >= 11.31 |
+
+The kernels:
+
+| Kernel | Kernel DDK | UK version | Result |
+| --- | --- | --- | --- |
+| stock `4.14.186` | `r26p0` | 11.27 | no release asset; rejects the LineageOS 24 r32p1 userspace (`user 11.31`); not tested against MIUI vendor with the readback backend; stock 4.14 has no in-tree WiFi |
+| `boot-4.14.img` — LittleSpammyMailman `4.14.357+17` | `r26p0` | 11.27 | works on stock MIUI 14 via **CPU readback**; fails on LineageOS 24 (`user 11.31, kernel 11.27`) |
+| `boot.img` — dieD `4.19.325` | `r32p1` | 11.38 | works on both: zero-copy on MIUI 14 and LineageOS 24 |
 
 `/dev/mali0` will exist and the kernel logs a successful probe even when the
 DDK is too old -- the failure only shows up when the userspace opens the
 device. So check the version string, not the device node.
 
+The 4.14.357 kernel also rejects scanout dma-buf import
+(`dma-buf import 0 failed: 0x300c ... using readback`), so the Mali backend
+renders into an offscreen FBO, reads the pixels back and copies the rows into
+the mmap'd scanout buffer. `ro.aera.gpu.readback=1` forces that path on 4.19 for
+debugging; normal 4.19 boot stays zero-copy.
+
 ### WiFi: in-tree or matching modules
 
-`wlan0` comes from MediaTek's `gen4m` driver. On the shipped dieD 4.19 kernel
-it is linked into the kernel (`CONFIG_MTK_COMBO_WIFI=y` plus
-`CONFIG_WLAN_DRV_BUILD_IN=y`), so no module load is needed. The stock 4.14
-config has `CONFIG_MTK_COMBO_WIFI=y` but no `CONFIG_WLAN_DRV_BUILD_IN` and no
-WLAN driver in `vmlinux`: it needs `wlan_drv_gen4m*.ko` built from the *same*
-tree and config, loaded with matching dependencies. A `.ko` from another build
-fails `insmod` on vermagic and is useless.
+`wlan0` comes from MediaTek's `gen4m` driver. On the shipped dieD 4.19 kernel it
+is linked into the kernel (`CONFIG_MTK_COMBO_WIFI=y` plus
+`CONFIG_WLAN_DRV_BUILD_IN=y`), so no module load is needed. The shipped
+4.14.357 kernel also has an in-tree `gen4m` driver (the `insmod` tries for
+`/gpu/stock-vendor/lib/modules/*.ko` fail with `Exec format error`, yet `wlan0`
+still registers). The stock 4.14.186 kernel instead has
+`CONFIG_MTK_COMBO_WIFI=y` but no in-tree WLAN driver: it needs
+`wlan_drv_gen4m*.ko` built from the *same* tree and config, loaded with matching
+dependencies. A `.ko` from another build fails `insmod` on vermagic and is
+useless.
 
 `aera-wlan-up.sh` handles the power sequence for both: it runs connsys
 bring-up, waits for `Calibration end`, then writes `1` to `/dev/wmtWifi`. If
-`wlan0` still does not appear it tries `insmod` on the three WLAN modules
-from `/gpu-rescue/aera-modules`, `/vendor/lib/modules` and
+`wlan0` still does not appear it tries `insmod` on the three WLAN modules from
+`/gpu/stock-vendor/lib/modules`, `/vendor/lib/modules` and
 `/system/lib/modules`, logging and continuing when a module is rejected. This
-module fallback is **not** a verified path on the release: the release kernel
-is in-tree, the stock 4.14 image ships no matching recovery modules, and a
-kernel without an in-tree driver needs its own matching `.ko` added to the
-ramdisk or the rescue directory before WiFi can work. See
-[`KERNEL-4.14.md`](KERNEL-4.14.md) for the source-level analysis.
+module fallback is **not** a verified path on the release: the shipped kernels
+are in-tree, and a kernel without an in-tree driver needs its own matching
+`.ko` added to the ramdisk or the rescue directory before WiFi can work. On a
+freshly formatted `/data`, `aera-wlan-up.sh` also creates
+`/data/vendor/wifi/wpa/sockets` and `/data/misc/wifi/sockets` (`wifi:wifi`,
+`0770`) because `wpa_cli`/`wpa_ctrl` clients bind their local socket there.
+See [`KERNEL-4.14.md`](KERNEL-4.14.md) for the source-level analysis.
 
 ## Repacking
 
@@ -73,7 +100,8 @@ image: its ramdisk carries AERA at the root plus the system's
 `/first_stage_ramdisk`, so repacking it onto another kernel keeps the
 dual-boot handoff. Use the release asset name `boot.img`; the older
 `AERA-selene-dualboot-dieD419.img` file name is only the historical rollback
-image.
+image. `boot-4.14.img` is built by `tools/build-414-boot.py` from the 4.14
+prebuilt and the stock MIUI 14 device tree.
 
 If the kernel is not inside a boot image yet -- an AnyKernel3 zip ships a raw
 `Image`, a kernel CI artifact ships `Image.gz` -- pass it separately. A raw
@@ -96,26 +124,29 @@ image and flash it back if the new one does not boot:
 ```sh
 fastboot flash boot_a AERA-selene-my-kernel.img
 fastboot reboot
-# then choose recovery: adb reboot recovery, or hold Volume Up while booting
+# then choose recovery: adb reboot recovery, fastboot reboot recovery,
+# or hold Volume Up while booting
 adb shell uname -r
 ```
 
-There is no `fastboot reboot recovery` on this bootloader. `boot_a` is
-`mmcblk0p27`; `boot_b` is `mmcblk0p43` (untested). The stock boot image from
-your running ROM is the clean rollback; the known-good dual-boot rollback from
-the previous round is `AERA-selene-dualboot-dieD419.img`.
+`fastboot reboot recovery` works on this bootloader (earlier notes wrongly said
+it did not); it also sets the MTK RTC recovery flag, so the BCB `misc` write is
+the quiet way to enter AERA during testing. `boot_a` is `mmcblk0p27`; `boot_b`
+is `mmcblk0p43` (untested). The stock boot image from your running ROM is the
+clean rollback; the known-good dual-boot rollback from the previous round is
+`AERA-selene-dualboot-dieD419.img`.
 
 ## Verified combinations
 
 | Kernel | WiFi | GPU | Notes |
 | --- | --- | --- | --- |
-| dieD `4.19.325-cip136-st20-dieD` (shipped) | yes (in-tree) | yes (`r32p1`, UK 11.38) | default release kernel; boot-only ROM GPU stack verified |
-| stock `4.14.186-perf-gd9116d4b45d4` | no in stock image (needs matching modules) | no (`r26p0`, UK 11.27) | UI, touch, MTP, fastbootd, exFAT, `/data` work; software canvas |
-| `4.14.357+17-LittleSpammyMailman-2026.8.30-r` | yes (in-tree `gen4m`) | no (`r26p0`, UK 11.27) | `wpa_cli ping` -> `PONG`, scan returns APs |
+| dieD `4.19.325-cip136-st20-dieD` (`boot.img`, default) | yes (in-tree) | yes — zero-copy on stock MIUI 14 and LineageOS 24 (`r32p1`, UK 11.38) | default release kernel; boot-only ROM GPU stack verified on both vendors |
+| `4.14.357+17-LittleSpammyMailman-2026.8.30-r` (`boot-4.14.img`) | yes (in-tree; verified stock MIUI) | yes on **stock MIUI 14 vendor only** via CPU readback (`r26p0`, UK 11.27 matches MIUI userspace); fails on LOS24 vendor (`user 11.31, kernel 11.27`) | stock MIUI / 4.14 vendor only; never flash on LOS24 |
+| stock `4.14.186-perf-gd9116d4b45d4` | no in stock image (needs matching modules) | no for LOS24 r32p1 userspace (`r26p0`, UK 11.27); UI/touch/MTP/fastbootd/exFAT/`/data` work with software canvas | reference only; not a release asset |
 
 A 4.14 kernel can run AERA fine, but a **4.19 vendor ROM** will not boot on a
 4.14 kernel: init comes up and `system_server` never starts. That is a vendor
-problem, not an AERA one -- use the 4.14 image only with a 4.14 vendor.
+problem, not an AERA one -- use `boot-4.14.img` only with a 4.14 vendor (stock
+MIUI 14), and use `boot.img` (4.19) with a 4.19 vendor such as LineageOS 24.
 
-See [`KERNEL-4.14.md`](KERNEL-4.14.md) for the source-level fix that gives a
-4.14 kernel the `r32p1` DDK.
+See [`KERNEL-4.14.md`](KERNEL-4.14.md) for the stock-4.14 source-level analysis.

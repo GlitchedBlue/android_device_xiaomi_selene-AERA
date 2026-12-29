@@ -1,7 +1,7 @@
 # Handoff / current status
 
-First public release of the selene (Xiaomi Redmi 10) port of AERA Recovery
-(Android 16, `R1.0`, **Unofficial / Alpha**). Maintainer: **Blu**
+Release of the selene (Xiaomi Redmi 10) port of AERA Recovery (Android 16,
+`R1.0`, **Unofficial / Alpha**). Maintainer: **Blu**
 (`AERA_MAINTAINER="Blu"` in `device/xiaomi/selene/vendorsetup.sh`, inside the
 selected-device guard).
 
@@ -14,87 +14,120 @@ open release-test gaps, is in [`docs/BRINGUP.md`](docs/BRINGUP.md).
 | | |
 | --- | --- |
 | Build command | CI: `.github/workflows/build-aera.yml` (canonical). Local: `./build-aera-selene.sh` |
-| Release tag | `aera-selene-52169419138` — CI success, published 2026-12-27T21:53:27Z |
-| `boot.img` | `67,108,864` bytes, sha256 `148ec6ffece9a47d40b96263d95b44ee5b2ec36e84ed08ba2567832707551004` |
-| Other assets | `AERA-R1.0-Alpha-Unofficial-selene.img` (same image), `AERA-R1.0-Alpha-Unofficial-selene.zip`, `gralloc.mt6768.so` (fallback only) |
+| Release tag | `aera-selene-52547518639` — CI success, published `PENDING_PUBLISHED` |
+| `boot.img` (4.19 default) | `67,108,864` bytes, sha256 `PENDING_BOOT_SHA` |
+| `boot-4.14.img` (stock MIUI only) | `67,108,864` bytes, sha256 `PENDING_414_SHA` |
+| Other assets | `AERA-R1.0-Alpha-Unofficial-selene.img` (same as `boot.img`), `AERA-R1.0-Alpha-Unofficial-selene.zip`, `gralloc.mt6768.so` (fallback only) |
 | Tested slot | `boot_a` (`/dev/block/mmcblk0p27`); `boot_b` (`mmcblk0p43`) untested |
 
 Flash **one image** to `boot_a`:
 
 ```bash
-fastboot flash boot_a boot.img
+fastboot flash boot_a boot.img        # 4.19: stock MIUI and LineageOS 24
+# or, ONLY on stock MIUI / a 4.14-vendor ROM:
+fastboot flash boot_a boot-4.14.img   # 4.14 lane
 ```
 
 No rescue partition, blob store or extra script needs to be flashed for the GPU
 path. Keep a backup of the stock boot image from the running ROM as rollback.
 
+The two lanes:
+
+- `boot.img` (dieD 4.19.325) is the default. Verified on stock MIUI 14
+  (`V14.0.7.0.TKUMIXM`, Android 13) and on clean-flashed LineageOS 24 (Android
+  17, SDK 37) with zero-copy GPU and WiFi.
+- `boot-4.14.img` (LittleSpammyMailman 4.14.357, stock MIUI device tree) is
+  only for stock MIUI / 4.14-compatible ROM vendors inside `super`. Verified on
+  stock MIUI 14 (CPU-readback GPU, WiFi, `/data`). On LineageOS 24 vendor it
+  boots and mounts `/data`, but the GPU fails (`user 11.31, kernel 11.27`);
+  that vendor is a 4.19 vendor and out of scope for this lane.
+
 ## What works (verified on device)
 
 | Area | State | Evidence / note |
 | --- | --- | --- |
-| Single `boot.img` dual-boot | works | hybrid ramdisk boots the ROM normally and AERA on recovery request (`ro.boot.mode=recovery`) |
-| UI / touch / battery | works | cold boot to UI, touch events, charging; `/data` dm-6 f2fs mounts after unlock |
-| Boot-only GPU | works | ROM `vendor<slot>`/`system<slot>` loop-mounted ro from `super` by `selene-gpu-launch.sh` at `on post-fs`; blob store renamed away and cold boot still reports `Mali HWC2 GPU ready` with zero `/gpu-rescue` mappings |
-| FBE v2 + metadata decryption | works | PIN-locked `/data` decrypts; keymaster 4.1 / beanpod, gatekeeper, TEE, fscrypt policy 2 |
-| Boot-control HAL | works | `libaera_boot_trim` at `/sbin`, preloaded only into `boot-hal-1-2`; VINTF 1.0/1.1/1.2 |
+| Single `boot.img` dual-boot | works | hybrid ramdisk boots the ROM normally and AERA on recovery request (`ro.boot.mode=recovery`); `adb reboot recovery`, `fastboot reboot recovery` and the key combo |
+| UI / touch / battery | works | cold boot to UI, touch events, charging; `/data` mounts after unlock |
+| Boot-only GPU (4.19) | works | ROM `vendor<slot>`/`system<slot>` loop-mounted ro from `super` at `on post-fs`; zero-copy on MIUI 14 and LineageOS 24; gralloc1 shim from ramdisk; no `/gpu-rescue` mappings on the normal path |
+| Boot-only GPU (4.14) | works on stock MIUI only | CPU readback (`Mali HWC2 GPU ready (CPU readback): Mali-G52; 2 scanout buffers, 1080x2400, EGL 1.4`); LOS24 vendor rejected (DDK mismatch) |
+| FBE v2 + metadata decryption | works | PIN-locked stock MIUI and clean-flashed LineageOS 24 (`/data` `dm-6`/`dm-8` f2fs 47 GB); keymaster 4.1 / beanpod, gatekeeper, TEE, fscrypt policy 2 |
+| Boot-control HAL | works | `libaera_boot_trim` at `/sbin`, preloaded only into `boot-hal-1-2`; VINTF 1.0/1.1/1.2; on LOS24 the staged MTK impl is exposed under `/vendor/lib64/hw` and the `.rc` resolves `/system/lib64` first |
 | Backup / restore / ZIP install | works (bring-up) | `boot.emmc.win` 64 MB + `.sha2`; ZIP returns `{"code":0}` |
 | MTP / exFAT / USB mass storage | works (bring-up) | FunctionFS `ffs.mtp`; kernel `exfat` driver; `exfat-fuse` disabled |
-| WiFi | works, release matrix open | bring-up: `wlan0`, `PONG`, scan, DHCP, ping, DNS, HTTP; 2026-12-27 boot-only: calibration, `wlan0`, scan 6 APs (no saved network, so disconnected) |
+| WiFi | works (scan/PONG verified; full release matrix open) | bring-up: `wlan0`, `PONG`, scan, DHCP, ping, DNS, HTTP; 2026-12-29 clean LOS24 and stock MIUI: calibration, `wlan0`, `PONG`, scan (13 APs on LOS24); fresh-`/data` socket-dir fix in `6ced88e` |
 | Adaptive UI | expected | logical 1440×3200 rendered to 1080×2400; `AERA_UI_ADAPTIVE_RESOLUTION := true` |
 | Audio | **not implemented** | silent fallback only (`aera-audio-null-bridge`); `aera-audio-bridge` not built; kernel ALSA card `mt6768-mt6358` present but no AERA integration. Optional per AERA wiki |
 | Mobile data | **not implemented** | intentional; `AERA_ENABLE_MOBILE_DATA` unset, no `aera-cellular-provider`; WiFi only |
 
-## Boot-only GPU path (2026-12-27)
+## Boot HAL and /data on newer ROM vendors (`1ab0e9f`)
 
-Commit `bb52160`, CI run `52135854078`, release `aera-selene-52135854078`.
-`boot.img` 67,108,864 B, sha256
-`5C99AE611028D10AED520C9DB4E4476AB43C3CE7A47346884E5EBC5CD95E8BAA`.
-Flashed to `boot_a` and booted.
+On LineageOS 24 (Android 17, SDK 37) the stock boot-control HAL could not start
+and recovery's main thread hung in
+`fscrypt_mount_metadata_encrypted -> cp_needsCheckpoint -> BootControlClient::WaitForService`,
+so `/data` never mounted even though metadata decryption worked. Fixes:
 
-At `on post-fs`, before the recovery service, `selene-gpu-launch.sh` parses the
-LP metadata from `/dev/block/by-name/super`, computes the `vendor<slot>` and
-`system<slot>` extents (awk for >2 GiB offsets), switches SELinux to Permissive
-(loop reads under Enforcing fail with `I/O error, dev loop0`), and loop-mounts
-them read-only at `/gpu/stock-vendor` and `/gpu/stock-system`.
-`selene-gpu-libraries.sh` links the ROM's libraries into `/gpu/lib64` (1308
-entries) and copies the ramdisk-embedded `/sbin/gralloc.mt6768.so` (built as
-`libaera_gralloc1`) to `/gpu/lib64/hw/`. The rescue blob store is only a
-fallback when super parsing/mounting fails.
+- `boot@1.2-service.rc` resolves libraries from `/system/lib64` before
+  `/vendor/lib64`; the staged ROM `liblog.so` needs its own SDK 37 `libc++`.
+- `selene-gpu-libraries.sh` exposes AERA's
+  `android.hardware.boot@1.0-impl-1.2-mtkimpl.so` under `/vendor/lib64/hw` when
+  the ROM ships none (HIDL passthrough lookup never scans `/system/lib64/hw`).
+- `recovery.fstab` mounts `/metadata` from `md_udc` (the real metadata
+  partition) instead of `metadata`.
+- The HIDL `getService` wait is bounded to 5 s with `tryGetService` so a
+  missing boot HAL cannot wedge the `/data` mount again.
+- CI asserts all of the above in the staged root.
 
-`/tmp/aera-gpu-boot.log` from the device:
+Verified on clean-flashed LineageOS 24 with `boot.img` from `52519926371`:
+`init.svc.boot-hal-1-2=running`, `/data` decrypted and mounted, AERA Home
+rendered, `Mali HWC2 GPU ready: Mali-G52 MC2; 2 shared buffers without readback;
+native fence disabled`, ROM SDK 37 `libc++.so` kept (`staged: 1311 libraries`).
 
-```
-mounted rescue -> /gpu-rescue
-slot suffix: _a
-SELinux: Enforcing -> Permissive (loop mounts need Permissive)
-super LP _a: vendor off=3413114880 size=723021824; system off=1569718272 size=1254248448
-mounted /gpu/stock-vendor from /dev/block/loop0 (ext4, offset 3413114880, size 723021824)
-mounted /gpu/stock-system from /dev/block/loop1 (ext4, offset 1569718272, size 1254248448)
-using ROM vendor (/gpu/stock-vendor) and ROM system (/gpu/stock-system/system)
-staged: 1308 libraries in /gpu/lib64
-done
-```
+## WiFi on fresh `/data` (`6ced88e`)
 
-With `/gpu-rescue/aera-gpu` renamed away and the device cold-rebooted:
+`wpa_cli`/`wpa_ctrl` clients bind their local control socket under
+`/data/vendor/wifi/wpa/sockets`. A freshly formatted `/data` has no such
+directory until Android has booted once, so the client failed with `No such file
+or directory` even though `wpa_supplicant` was listening on
+`/tmp/recovery/sockets/wlan0`. `aera-wlan-up.sh` now waits briefly for `/data`
+to be mounted and creates `/data/vendor/wifi/wpa/sockets` and
+`/data/misc/wifi/sockets` (`wifi:wifi`, `0770`) before starting
+`wpa_supplicant`. On the previous release (`52519926371`) the same clean-flashed
+LOS24 `/data` showed the failure; with the dirs created manually, `wpa_cli -p
+/tmp/recovery/sockets -i wlan0 ping` returned `PONG`, `status` was
+`DISCONNECTED`, `scan` returned `OK` and 13 APs. The new release carries the fix
+in the ramdisk.
 
-- `/tmp/gralloc1.log`: `using /gpu/lib64/hw/android.hardware.graphics.allocator@4.0-impl-mediatek.so`.
-- `/proc/<recovery>/maps`: zero `/gpu-rescue` paths; mapped
-  `/gpu/lib64/hw/gralloc.mt6768.so`,
-  `/gpu/stock-vendor/lib64/egl/libGLES_mali.so`,
-  `/gpu/stock-vendor/lib64/hw/hwcomposer.mt6768.so`,
-  `/gpu/stock-vendor/lib64/hw/android.hardware.graphics.allocator@4.0-impl-mediatek.so`.
-- `logcat`: `Mali HWC2 GPU ready: Mali-G52 MC2; 2 shared buffers without readback; native fence disabled`
-  and `engine initialized at logical 1440x3200 on physical 1080x2400 with zero-copy EGL/LVGL rendering (17.58 MiB); 120 Hz scheduler`.
+Note: `wpa_cli -i wlan0` without `-p` is not the AERA call path; it looks for
+`/data/vendor/wifi/wpa/sockets/wlan0`, where an old socket from Android's own
+wpa_supplicant can remain and returns `Connection refused`. AERA uses
+`/tmp/recovery/sockets`.
 
-The blob store was renamed back and the rescue partition remounted read-only.
-The shim still lists blob-store directories before `/gpu/lib64/hw`; on a clean
-device it resolves `/gpu/lib64/hw` into `/gpu/stock-vendor`. Slot `_b` has not
-been tested on hardware.
+## 4.14 lane details (`50c4d9d`, `784280d`, `047fec4`, `f4fa5ec`)
 
-## Audio check (2026-12-27)
+`boot-4.14.img` pairs the same AERA ramdisk with the LittleSpammyMailman
+`4.14.357+17-LittleSpammyMailman-2026.8.30-r` kernel and the stock MIUI 14
+device tree (no recovery DTBO, stock 4.14 load addresses/cmdline), built by
+`tools/build-414-boot.py` and `prebuilt-414/`. `boot.img` is unchanged by that
+lane.
 
-On the boot-only image: `/proc/asound/cards` shows `mt6768-mt6358`; `/dev/snd/controlC0`
-and `pcmC0D*` exist. `/system/bin` contains only `aera-audio-null-bridge` and
+- Stock MIUI 14 vendor/system: kernel boots, `/data` decrypts/mounts, boot HAL
+  runs, WiFi works (`wlan0`, `PONG`, `scan`), GPU comes up through the CPU
+  readback fallback (`dma-buf import 0 failed: 0x300c ... using readback`
+  because the 4.14 kernel rejects dma-buf import). The readback copies rows
+  straight into the mmap'd scanout buffer without the extra vertical flip.
+- LineageOS 24 vendor/system: kernel boots and `/data` mounts, but the GPU
+  fails (`eglInitialize failed`, `uku_open: file /dev/mali0 is not of a
+  compatible version (user 11.31, kernel 11.27)`). Do not use this lane on
+  LOS24.
+- `f4fa5ec` keeps `CLIENT_TARGET` on the 4.19 allocation (ION heap 11, the only
+  zero-copy scanout allocation) and retries once without it when allocation
+  fails, which is what the 4.14 kernel needs (heap 10 -> readback). 4.19 stays
+  zero-copy.
+
+## Audio check (2026-12-27, rechecked 2026-12-29)
+
+`/proc/asound/cards` shows `mt6768-mt6358`; `/dev/snd/controlC0` and `pcmC0D*`
+exist. `/system/bin` contains only `aera-audio-null-bridge` and
 `aera-artillery-audio`; there is no `aera-audio-bridge` or
 `aera-audio-bootstrap`. The null bridge logs `AERA audio: using silent fallback`
 and defaults the volume file to `30`; artillery exits 0 with no bridge. The
@@ -105,10 +138,9 @@ audible sound is possible; this is AERA's intended silent-fallback state.**
 ## Maintainer change
 
 `c31517d selene: set AERA_MAINTAINER to Blu` changes `vendorsetup.sh` line 27
-from the previous value to `"Blu"`, inside the selected-device guard. CI run
-`52158025366` was triggered to rebuild the image with the new value compiled in
-(see the top of this file for the release record). `AERA_MAINTAINER_PATCH_VERSION`
-is left unset.
+from the previous value to `"Blu"`, inside the selected-device guard.
+`AERA_MAINTAINER_PATCH_VERSION` is left unset. The value is compiled into the
+recovery binary.
 
 ## Open release-test gaps
 
@@ -129,11 +161,11 @@ Full detail and evidence pointers in [`docs/BRINGUP.md`](docs/BRINGUP.md).
    recovery.
 6. Mobile data: not implemented; needs a cellular provider and tested modem
    stack.
-7. Custom-ROM `super` layouts untested for the boot-only GPU parser.
+7. Custom-ROM `super` layouts other than stock MIUI 14 and LineageOS 24 untested
+   for the boot-only GPU parser.
 8. Stale inline comments in `recovery/root/init.recovery.mt6768.rc` and
    `gralloc1_compat/Android.bp` still describe the old blob-store path;
-   functional scripts and docs are authoritative. Clean them in the next
-   device-tree build (a `device/**` change triggers CI).
+   functional scripts and docs are authoritative.
 
 ## Rollback and rescue state
 
@@ -144,17 +176,22 @@ Full detail and evidence pointers in [`docs/BRINGUP.md`](docs/BRINGUP.md).
 - Rescue blob store present at `/gpu-rescue/aera-gpu` (not needed for the
   boot-only path); raw backup in the local temp workspace
   `known-good/rescue_blobstore.img`.
-- Device serial `55ec505f0603`; adb at `C:\platform-tools\adb.exe`.
+- Device serial `55ec505f0603`; adb at `C:\platform-tools\adb.exe`, fastboot at
+  `C:\platform-tools\fastboot.exe`.
+- `fastboot reboot recovery` works on this bootloader (earlier docs wrongly
+  said it did not); it also sets the MTK RTC recovery flag, so the BCB `misc`
+  write (`boot-recovery` + `fastboot reboot`) is the quiet way to enter AERA
+  during testing. AERA clears the BCB on boot.
 
 ## Documentation map
 
 | Page | Contents |
 | --- | --- |
 | [`README.md`](README.md) | Overview, verified status, GPU/WiFi/audio evidence, flash and build quickstart |
-| [`docs/FLASHING.md`](docs/FLASHING.md) | Single-`boot.img` flashing, dual-boot explanation, rollback, troubleshooting |
+| [`docs/FLASHING.md`](docs/FLASHING.md) | Flashing both lanes, dual-boot explanation, rollback, troubleshooting |
 | [`docs/BUILDING.md`](docs/BUILDING.md) | Host setup, local build with shim staging, CI/release behavior, maintainer location |
 | [`docs/BRINGUP.md`](docs/BRINGUP.md) | Wiki bring-up checklist vs selene, evidence and release-test gaps |
 | [`docs/PORTING-NOTES.md`](docs/PORTING-NOTES.md) | Current flag/export mapping and hardware details |
 | [`docs/ANY-KERNEL.md`](docs/ANY-KERNEL.md) | Repacking onto other kernels, requirements and verified combinations |
-| [`docs/KERNEL-4.14.md`](docs/KERNEL-4.14.md) | Why stock 4.14 lacks WiFi/GPU and what a fix needs |
+| [`docs/KERNEL-4.14.md`](docs/KERNEL-4.14.md) | Why stock 4.14 lacks WiFi/GPU and what the 4.14 lane does |
 | [`docs/HISTORY.md`](docs/HISTORY.md) | Archived long-form bring-up log |

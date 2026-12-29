@@ -79,8 +79,9 @@ export AERA_BUILD_DEVICE=selene
 source build/envsetup.sh
 lunch twrp_selene-bp2a-eng
 
-# The prebuilt kernel ships split; join it once and check its size/md5.
+# The prebuilt kernels ship split; join each once and check its size/digest.
 device/xiaomi/selene/prebuilt/assemble-kernel.sh
+device/xiaomi/selene/prebuilt-414/assemble-kernel.sh
 
 # Build and stage both shims into recovery/root/sbin before packing boot.img.
 # CI does this before the main build; without them the boot HAL and boot-only
@@ -121,6 +122,26 @@ a dual-boot image: normal boot runs the installed ROM, recovery boot runs AERA.
 The release `boot.img` is padded to 64 MiB (67,108,864 bytes). The internal
 content is close to the partition limit; see `docs/FLASHING.md`.
 
+### Building the 4.14 lane (`boot-4.14.img`)
+
+`boot.img` from the Soong build above always carries the dieD 4.19.325 kernel.
+The separate 4.14 lane repacks the **same AERA ramdisk** onto the
+LittleSpammyMailman 4.14.357 kernel and stock MIUI 14 device tree, and CI builds
+it after `bootimage`:
+
+```bash
+python3 tools/build-414-boot.py \
+  --aera out/target/product/selene/boot.img \
+  --out out/target/product/selene/boot-4.14.img
+```
+
+`build-414-boot.py` reads `prebuilt-414/Image.gz`, `prebuilt-414/dtb.img` and
+the stock MIUI 14 device-tree/load-address settings, and pads to 67,108,864
+bytes. It does not modify `boot.img`. The 4.14 asset is for **stock MIUI 14 /
+4.14-compatible vendor ROMs only**; on LineageOS 24 (a 4.19 vendor) the GPU
+fails on the DDK version check. See `docs/KERNEL-4.14.md` and
+`docs/ANY-KERNEL.md`.
+
 ## 4. Rebuild
 
 ```bash
@@ -140,7 +161,7 @@ incremental output is not proof that obsolete files disappeared.
 | Symptom | Fix |
 | --- | --- |
 | `Unable to find product twrp_selene` | Device tree is not at `device/xiaomi/selene`, or `AndroidProducts.mk` was not picked up. Re-run `source build/envsetup.sh` in a fresh shell with `AERA_BUILD_DEVICE=selene`. |
-| Missing `Image.gz` / `dtb.img` | The `prebuilt/` folder is empty. Re-copy the tree, or run `prebuilt/assemble-kernel.sh` to join the tracked `Image.gz.00`/`.01` parts. |
+| Missing `Image.gz` / `dtb.img` | The `prebuilt/` folder is empty. Re-copy the tree, or run `prebuilt/assemble-kernel.sh` to join the tracked `Image.gz.00`/`.01` parts. For the 4.14 lane run `prebuilt-414/assemble-kernel.sh` too. |
 | `BOARD_KERNEL_SEPARATED_DTBO` errors | Ensure `prebuilt/dtbo.img` exists and `BOARD_PREBUILT_DTBOIMAGE` points at it. |
 | Boot HAL fails with missing `android::base::Trim` | `libaera_boot_trim.so` was not staged into `recovery/root/sbin`; build `libaera_boot_trim` and copy it as shown above. |
 | No GPU / software renderer on a local build | `gralloc.mt6768.so` (`libaera_gralloc1`) was not staged into `recovery/root/sbin` before packing `boot.img`; rebuild after staging it. |
@@ -181,13 +202,16 @@ The job runs the equivalent of:
 ```bash
 repo init --depth=1 -u https://github.com/AERA-Recovery/android_manifest.git -b aera-16.0
 repo sync -c --no-clone-bundle --no-tags --prune -j4
-# install device/xiaomi/selene, prebuilt kernel assembly
+# install device/xiaomi/selene, prebuilt kernel assembly (4.19 + 4.14)
 rm -rf .repo            # reclaims ~18 GB before the build
 export AERA_BUILD_DEVICE=selene   # must come BEFORE envsetup is sourced
 source build/envsetup.sh
 lunch twrp_selene-bp2a-eng
 m libaera_boot_trim libaera_gralloc1   # staged into recovery/root/sbin
 build/soong/soong_ui.bash --make-mode adbd bootimage libaera_gralloc1
+# after bootimage: build boot-4.14.img from the same ramdisk
+python3 tools/build-414-boot.py --aera out/target/product/selene/boot.img \
+    --out out/target/product/selene/boot-4.14.img
 ```
 
 Expect roughly **1.5–2.5 hours** per attempt depending on cache warmth. The sync
@@ -195,7 +219,8 @@ is retried three times with a 45-minute cap, a heartbeat, watchdog scripts and a
 free-space guard. The build step checks the artefact: both shims are in the
 staged recovery root, the gralloc shim exports `HMI`, the boot HAL `.rc`
 preloads `/sbin/libaera_boot_trim.so`, the GPU patch markers are present in the
-built binary, and the VINTF manifest carries `@1.2`. The release step has
+built binary, the boot HAL/data and WiFi socket-dir fixes are present in the
+staged root, and the VINTF manifest carries `@1.2`. The release step has
 `fail_on_unmatched_files: true`, so a build that produces nothing fails loudly
 instead of publishing an empty release.
 
@@ -205,8 +230,9 @@ A successful CI run publishes:
 
 | Asset | Purpose |
 | --- | --- |
-| `boot.img` | Flashable AERA / dual-boot image |
-| `AERA-R1.0-Alpha-Unofficial-selene.img` | Same image under the product name |
+| `boot.img` | Default 4.19 AERA / dual-boot image (stock MIUI 14 and LineageOS 24 / 4.19 vendors) |
+| `boot-4.14.img` | 4.14 lane (LittleSpammyMailman 4.14.357) — stock MIUI 14 / 4.14-compatible vendors only |
+| `AERA-R1.0-Alpha-Unofficial-selene.img` | Same image as `boot.img` under the product name |
 | `AERA-R1.0-Alpha-Unofficial-selene.zip` | AERA installer ZIP |
 | `gralloc.mt6768.so` | gralloc1 shim for the rescue-blob-store fallback |
 
@@ -232,6 +258,7 @@ to the commit subject so they do not launch an image build. A build commit must
 
 ### Any-kernel builds
 
-The release uses the dieD 4.19.325 kernel. To pair the AERA ramdisk with another
-selene kernel, see [`ANY-KERNEL.md`](ANY-KERNEL.md) and
-[`KERNEL-4.14.md`](KERNEL-4.14.md).
+The release ships two kernels: dieD 4.19.325 (`boot.img`, default) and
+LittleSpammyMailman 4.14.357 (`boot-4.14.img`, stock MIUI only). To pair the
+AERA ramdisk with another selene kernel, see [`ANY-KERNEL.md`](ANY-KERNEL.md)
+and [`KERNEL-4.14.md`](KERNEL-4.14.md).
