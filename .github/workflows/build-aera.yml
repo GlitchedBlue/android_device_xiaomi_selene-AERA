@@ -68,7 +68,11 @@ concurrency:
   # queued every fixed build behind a job that could only produce an unpatched
   # image anyway. A new group lets the fixed run start immediately; the old one
   # is left to time out on its own.
-  group: aera-selene-v2
+  #
+  # Run 52505096427 repeated that in v2: its build telemetry stopped at t+339s
+  # and it stopped responding to cancellation, so it holds v2 until the 350
+  # minute job timeout. v3 keeps new dispatches from waiting behind it.
+  group: aera-selene-v3
   cancel-in-progress: false
 
 permissions:
