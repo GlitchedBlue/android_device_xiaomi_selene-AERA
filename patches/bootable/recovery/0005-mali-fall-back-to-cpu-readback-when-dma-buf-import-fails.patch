@@ -160,7 +160,7 @@
    auto allocate_buffer = reinterpret_cast<AllocateHardwareBuffer>(
        dlsym(nativewindow_library_, "AHardwareBuffer_allocate"));
    auto release_buffer = reinterpret_cast<ReleaseHardwareBuffer>(
-@@ -483,6 +549,107 @@ extern "C" int gr_drm_note_presented_dmabuf(int dma_buf_fd, int width,
+@@ -483,6 +549,109 @@ extern "C" int gr_drm_note_presented_dmabuf(int dma_buf_fd, int width,
                                              int height, int pitch,
                                              uint32_t drm_format);
  
@@ -241,12 +241,14 @@
 +  }
 +  DmaBufSync sync{kDmaBufSyncStart | kDmaBufSyncWrite};
 +  const int sync_start_rc = ioctl(dma_buf_fd, kDmaBufIoctlSync, &sync);
-+  // GL's row 0 is the bottom scanline; the scanout buffer's row 0 is the top.
++  // glReadPixels returns the rows in the same order the renderer writes them
++  // into the zero-copy scanout framebuffer (row 0 is the bottom row in GL's
++  // convention and the top row on the panel), so the rows are copied straight
++  // through without a vertical flip. Flipping here produces an upside-down UI.
 +  uint8_t* target = static_cast<uint8_t*>(mapped);
 +  for (int32_t y = 0; y < height_; ++y) {
 +    memcpy(target + static_cast<size_t>(y) * stride_bytes,
-+           readback_pixels_ + static_cast<size_t>(height_ - 1 - y) * row_bytes,
-+           row_bytes);
++           readback_pixels_ + static_cast<size_t>(y) * row_bytes, row_bytes);
 +  }
 +  sync.flags = kDmaBufSyncEnd | kDmaBufSyncWrite;
 +  const int sync_end_rc = ioctl(dma_buf_fd, kDmaBufIoctlSync, &sync);
@@ -268,7 +270,7 @@
  bool GpuRenderer::Present(lv_display_t* display) {
    if (!ready_ || display == nullptr)
      return false;
-@@ -509,6 +676,7 @@ bool GpuRenderer::Present(lv_display_t* display) {
+@@ -509,6 +678,7 @@ bool GpuRenderer::Present(lv_display_t* display) {
    } else draw_failures = 0;
  
    const unsigned int index = next_buffer_;
@@ -276,7 +278,7 @@
    glBindFramebuffer(GL_FRAMEBUFFER, framebuffers_[index]);
    if (mali_display_ != nullptr) {
      // Submit the offscreen canvas while HWC finishes with the scanout buffer.
-@@ -579,6 +747,14 @@ void GpuRenderer::Shutdown() {
+@@ -579,6 +749,14 @@ void GpuRenderer::Shutdown() {
        glDeleteFramebuffers(buffer_count_, framebuffers_);
      if (glDeleteTextures != nullptr)
        glDeleteTextures(buffer_count_, textures_);
@@ -291,7 +293,7 @@
      for (unsigned int i = 0; i < buffer_count_; ++i) {
        if (egl_images_[i] != nullptr && eglDestroyImageKHR != nullptr)
          eglDestroyImageKHR(static_cast<EGLDisplay>(egl_display_),
-@@ -635,6 +811,11 @@ void GpuRenderer::Shutdown() {
+@@ -635,6 +813,11 @@ void GpuRenderer::Shutdown() {
      framebuffers_[i] = 0;
      scanouts_[i] = nullptr;
    }
@@ -311,7 +313,7 @@
   private:
 +  // CPU readback fallback for drivers that cannot import the scanout buffer:
 +  // render into an ordinary offscreen texture, glReadPixels and blit the rows
-+  // (flipped) into the mmap'd scanout dma-buf.
++  // (same order, no flip) into the mmap'd scanout dma-buf.
 +  bool SetupReadbackTarget();
 +  bool PresentReadback(unsigned int index, lv_display_t* display);
 +
