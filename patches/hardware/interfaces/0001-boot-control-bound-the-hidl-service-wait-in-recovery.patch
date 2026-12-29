@@ -1,0 +1,31 @@
+diff --git a/boot/aidl/client/BootControlClient.cpp b/boot/aidl/client/BootControlClient.cpp
+index 7aab5b4..e38b399 100644
+--- a/boot/aidl/client/BootControlClient.cpp
++++ b/boot/aidl/client/BootControlClient.cpp
+@@ -23,6 +23,7 @@
+ #include <android/hardware/boot/1.0/IBootControl.h>
+ #include <android/hardware/boot/1.1/IBootControl.h>
+ #include <android/hardware/boot/1.2/IBootControl.h>
++#include <unistd.h>
+ #include "utils/StrongPointer.h"
+ 
+ #define CONCAT(x, y) x##y
+@@ -421,7 +422,17 @@ std::unique_ptr<BootControlClient> BootControlClient::WaitForService() {
+     android::sp<V1_0::IBootControl> v1_0_module;
+     android::sp<V1_1::IBootControl> v1_1_module;
+     android::sp<V1_2::IBootControl> v1_2_module;
+-    v1_0_module = V1_0::IBootControl::getService();
++    // AOSP's getService() retries forever when the interface is declared in
++    // the VINTF manifest but no implementation ever registers. Recovery runs
++    // this from cp_needsCheckpoint() on the main thread while mounting /data
++    // (fscrypt_mount_metadata_encrypted -> fs_mgr_do_mount), so a missing or
++    // broken boot HAL wedged recovery before /data could be mounted. Wait a
++    // bounded time instead: long enough for init to lazy-start the HAL, short
++    // enough that callers can fall back to their no-boot-HAL paths.
++    for (int attempt = 0; attempt < 50 && v1_0_module == nullptr; ++attempt) {
++        v1_0_module = V1_0::IBootControl::tryGetService();
++        if (v1_0_module == nullptr) usleep(100 * 1000);
++    }
+     if (v1_0_module == nullptr) {
+         LOG(ERROR) << "Error getting bootctrl v1.0 module.";
+         return nullptr;

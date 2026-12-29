@@ -210,6 +210,21 @@ for module in allocator mapper; do
     fi
 done
 
+# The boot-control HAL service is a vendor binary (built with
+# __ANDROID_VNDK__), so HIDL's passthrough lookup only scans /odm/lib64/hw,
+# /vendor/lib64/hw and the VNDK-SP hw directory -- never /system/lib64/hw.
+# LineageOS 24 no longer ships MTK's boot impl in its vendor partition,
+# while AERA's copy lives at /system/lib64/hw. Expose it under
+# /vendor/lib64/hw when the ROM has none, so boot-hal-1-2 can register and
+# BootControlClient stops waiting. On MIUI the ROM's own copy is already
+# exposed above and is left untouched.
+boot_impl=android.hardware.boot@1.0-impl-1.2-mtkimpl.so
+if [ ! -e "/vendor/lib64/hw/$boot_impl" ] && [ ! -L "/vendor/lib64/hw/$boot_impl" ] \
+        && [ -f "/system/lib64/hw/$boot_impl" ]; then
+    mkdir -p /vendor/lib64/hw
+    ln -sf "/system/lib64/hw/$boot_impl" "/vendor/lib64/hw/$boot_impl"
+fi
+
 # gralloc.mt6768.so is AERA's shim (built as libaera_gralloc1), embedded in the
 # ramdisk at /sbin by the build. Copy it as a real file under /gpu so its
 # realpath is inside the permitted namespace paths. The blob-store fallback

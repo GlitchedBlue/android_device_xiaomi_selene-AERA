@@ -24,7 +24,20 @@ service boot-hal-1-2 /system/bin/android.hardware.boot@1.2-service
     interface android.hardware.boot@1.2::IBootControl default
     user root
     group root
-    setenv LD_LIBRARY_PATH /vendor/lib64:/vendor/lib:/system/lib64:/system/lib:/sbin
+    # /system/lib64 MUST come before /vendor/lib64. /vendor/lib64 holds
+    # symlinks into the mounted ROM vendor (see selene-gpu-libraries.sh).
+    # On a newer ROM (LineageOS 24, SDK 37) the ROM's liblog.so needs symbols
+    # from the ROM's libc++.so that AERA's Android 16 libc++ does not export,
+    # so letting /vendor win killed this service at link time with:
+    #
+    #   CANNOT LINK EXECUTABLE "/system/bin/android.hardware.boot@1.2-service":
+    #       cannot locate symbol "_ZNSt3__113__hash_memoryEPKvm" referenced by
+    #       "/gpu/stock-system/system/lib64/liblog.so"...
+    #
+    # The service, the HIDL boot libraries and the MTK boot impl prebuilt all
+    # resolve cleanly against /system/lib64, so prefer it over the ROM's
+    # staged vendor libraries.
+    setenv LD_LIBRARY_PATH /system/lib64:/system/lib:/vendor/lib64:/vendor/lib:/sbin
     setenv LD_PRELOAD /sbin/libaera_boot_trim.so
     disabled
     seclabel u:r:recovery:s0

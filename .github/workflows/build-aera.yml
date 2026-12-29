@@ -71,8 +71,9 @@ concurrency:
   #
   # Run 52505096427 repeated that in v2: its build telemetry stopped at t+339s
   # and it stopped responding to cancellation, so it holds v2 until the 350
-  # minute job timeout. v3 keeps new dispatches from waiting behind it.
-  group: aera-selene-v3
+  # minute job timeout. v3 (run 52510023148) then hung in the Cleanup step for
+  # over an hour; v4 keeps new dispatches from waiting behind either of them.
+  group: aera-selene-v4
   cancel-in-progress: false
 
 permissions:
@@ -616,6 +617,9 @@ jobs:
           grep -q 'SetupReadbackTarget' \
             bootable/recovery/aeraui/core/gpu_renderer.cpp \
             || { echo "::error::patch 0005 is not in aeraui/core/gpu_renderer.cpp"; fail=1; }
+          grep -q 'tryGetService' \
+            hardware/interfaces/boot/aidl/client/BootControlClient.cpp \
+            || { echo "::error::the bounded BootControlClient wait patch is not in hardware/interfaces"; fail=1; }
           if grep -q 'if (composer_library) dlclose(composer_library);' \
                bootable/recovery/aeraui/core/mali_display.cpp; then
             echo "::error::patch 0001 is not in aeraui/core/mali_display.cpp"
@@ -1156,8 +1160,25 @@ jobs:
               echo "::error::boot HAL .rc does not setenv LD_PRELOAD /sbin/libaera_boot_trim.so"
               grep -n -A10 'service boot-hal-1-2' "${BOOTRC_IN_ROOT}" || true
               FAIL=1
+            elif ! grep -q 'setenv LD_LIBRARY_PATH /system/lib64:/system/lib:/vendor/lib64' "${BOOTRC_IN_ROOT}"; then
+              echo "::error::boot HAL .rc does not prefer /system/lib64 -- a newer ROM's staged liblog.so would break the service at link time"
+              grep -n -A14 'service boot-hal-1-2' "${BOOTRC_IN_ROOT}" || true
+              FAIL=1
             else
-              echo "boot HAL preload staged: ${BOOTRC_IN_ROOT}"
+              echo "boot HAL rc staged: ${BOOTRC_IN_ROOT}"
+            fi
+
+            FSTAB_IN_ROOT=$(find "out/target/product/${DEVICE}" \
+              -path '*recovery/root/system/etc/recovery.fstab' -print -quit 2>/dev/null)
+            if [ -z "${FSTAB_IN_ROOT}" ]; then
+              echo "::error::recovery.fstab is missing from the staged recovery root"
+              FAIL=1
+            elif ! grep -qE '/dev/block/by-name/md_udc[[:space:]]+/metadata' "${FSTAB_IN_ROOT}"; then
+              echo "::error::staged recovery.fstab does not mount /metadata from md_udc (the real metadata partition)"
+              grep -n 'metadata' "${FSTAB_IN_ROOT}" || true
+              FAIL=1
+            else
+              echo "recovery.fstab metadata source: md_udc (${FSTAB_IN_ROOT})"
             fi
 
             # Same reasoning for the VINTF manifest. The MTK boot HAL registers
@@ -1194,6 +1215,14 @@ jobs:
                 echo "gpu script staged: ${STAGED}"
               fi
             done
+            LIBS_IN_ROOT=$(find "out/target/product/${DEVICE}" \
+              -path '*recovery/root/system/bin/selene-gpu-libraries.sh' -print -quit 2>/dev/null)
+            if [ -z "${LIBS_IN_ROOT}" ] || ! grep -q 'android.hardware.boot@1.0-impl-1.2-mtkimpl.so' "${LIBS_IN_ROOT}"; then
+              echo "::error::selene-gpu-libraries.sh does not expose the boot HAL impl under /vendor/lib64/hw"
+              FAIL=1
+            else
+              echo "boot HAL impl exposure staged: ${LIBS_IN_ROOT}"
+            fi
           fi
 
           df -h .
