@@ -1,8 +1,8 @@
 # Handoff / current status
 
 Release of the selene (Xiaomi Redmi 10) port of AERA Recovery (Android 16,
-`R1.0`, **Unofficial / Alpha**). Maintainer: **Blu**
-(`AERA_MAINTAINER="Blu"` in `device/xiaomi/selene/vendorsetup.sh`, inside the
+`R1.0`, **Unofficial / Alpha**). Maintainer: **Blu** (`@realblu`;
+`AERA_MAINTAINER="Blu"` in `device/xiaomi/selene/vendorsetup.sh`, inside the
 selected-device guard).
 
 The long-form bring-up log is in [`docs/HISTORY.md`](docs/HISTORY.md). The AERA
@@ -15,9 +15,9 @@ open release-test gaps, is in [`docs/BRINGUP.md`](docs/BRINGUP.md).
 | --- | --- |
 | Build command | CI: `.github/workflows/build-aera.yml` (canonical). Local: `./build-aera-selene.sh` |
 | Release tag | `aera-selene-52547518639` — CI success, published `2026-12-29T16:06:03Z` |
-| `boot.img` (4.19 default) | `67,108,864` bytes, sha256 `4975097f977074b0d87f145bc4dbbfd02000ebd3a7450b185b2cf05b228f20a4` |
+| `boot.img` (4.19 default; `boot-4.19.img` in the announcement) | `67,108,864` bytes, sha256 `4975097f977074b0d87f145bc4dbbfd02000ebd3a7450b185b2cf05b228f20a4` |
 | `boot-4.14.img` (stock MIUI only) | `67,108,864` bytes, sha256 `ed558f6f3906dc485cdea462cc90135aacb0c4600e8ae26ff7e23251ddec8011` |
-| Other assets | `AERA-R1.0-Alpha-Unofficial-selene.img` (same as `boot.img`), `AERA-R1.0-Alpha-Unofficial-selene.zip`, `gralloc.mt6768.so` (fallback only) |
+| Other assets | `AERA-R1.0-Alpha-Unofficial-selene.img` (same as `boot.img`), `AERA-R1.0-Alpha-Unofficial-selene.zip` (`recovery.zip` in the announcement), `gralloc.mt6768.so` (fallback only) |
 | Tested slot | `boot_a` (`/dev/block/mmcblk0p27`); `boot_b` (`mmcblk0p43`) untested |
 
 Flash **one image** to `boot_a`, matching the ROM lane:
@@ -41,8 +41,8 @@ The two lanes (do not cross them):
   MIUI's fstab passes `checkpoint_merge`, which 4.19.325 rejects, so vold cannot
   mount `/data` and the boot falls to Rescue Party/recovery; its GPU also falls
   back to CPU readback there. Use `boot-4.14.img` on MIUI 14.
-- `boot-4.14.img` (LittleSpammyMailman 4.14.357, stock MIUI 14 device tree) is
-  the **stock MIUI 14 lane** only. Verified on stock MIUI 14
+- `boot-4.14.img` (LittleSpammyMailman / `@sabrinum0` 4.14.357, stock MIUI 14
+  device tree) is the **stock MIUI 14 lane** only. Verified on stock MIUI 14
   (`V14.0.7.0.TKUMIXM`, Android 13, SDK 33): AERA recovery, `/data` (`dm-8`
   f2fs with `checkpoint_merge`), boot HAL, CPU-readback GPU, WiFi RPC/UI,
   silent audio, normal MIUI boot on initialized data. On LineageOS 24 vendor it
@@ -226,6 +226,8 @@ Full detail and evidence pointers in [`docs/BRINGUP.md`](docs/BRINGUP.md).
 8. Stale inline comments in `recovery/root/init.recovery.mt6768.rc` and
    `gralloc1_compat/Android.bp` still describe the old blob-store path;
    functional scripts and docs are authoritative.
+9. Browser: untested on the release build; the UI/browser run only through
+   AERA's silent audio fallback.
 
 ## Rollback and rescue state
 

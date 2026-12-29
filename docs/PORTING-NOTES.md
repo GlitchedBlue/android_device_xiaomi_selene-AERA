@@ -201,11 +201,13 @@ needs.
    WiFi; after erasing `userdata`/`md_udc`/`metadata` the first normal MIUI boot
    with `boot-4.14.img` fell back to recovery (`BootMonitor`) and the next boot
    succeeded.
-9. **Stale inline comments:** some older comments in
-   `recovery/root/init.recovery.mt6768.rc` and
-   `gralloc1_compat/Android.bp` still describe the pre-boot-only blob-store
-   path. The functional scripts and this document are authoritative; clean the
-   comments in the next device-tree build.
+9. **Browser untested:** the browser was not exercised in the release hardware
+   pass; the UI/browser run only through AERA's silent audio fallback.
+10. **Stale inline comments:** some older comments in
+    `recovery/root/init.recovery.mt6768.rc` and
+    `gralloc1_compat/Android.bp` still describe the pre-boot-only blob-store
+    path. The functional scripts and this document are authoritative; clean the
+    comments in the next device-tree build.
 
 See [`BRINGUP.md`](BRINGUP.md) for the full wiki checklist comparison and
 [`KERNEL-4.14.md`](KERNEL-4.14.md) for the 4.14 lane and stock-kernel

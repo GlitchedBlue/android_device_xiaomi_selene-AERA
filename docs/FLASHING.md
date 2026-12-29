@@ -3,8 +3,9 @@
 > **Read this first.** selene stores recovery in the **boot** partition. Each
 > release carries one boot image per verified ROM lane:
 >
-> - **`boot.img`** — the **LineageOS 24 lane**, with the dieD **4.19.325**
->   kernel. Use it on **LineageOS 24 (Android 17)** or another 4.19-vendor ROM.
+> - **`boot.img`** (listed as `boot-4.19.img` in the community announcement) —
+>   the **LineageOS 24 lane**, with the dieD **4.19.325** kernel. Use it on
+>   **LineageOS 24 (Android 17)** or another 4.19-vendor ROM.
 >   Do **not** use it on stock MIUI 14: normal boot fails because MIUI's fstab
 >   passes `checkpoint_merge`, which 4.19.325 rejects, and the GPU also falls
 >   back to CPU readback there. One flash covers AERA, the installed ROM
@@ -70,7 +71,10 @@ fastboot flash boot_a boot-4.14.img
 ```
 
 The release also carries `AERA-R1.0-Alpha-Unofficial-selene.img`, which is the
-same image as `boot.img` under the product name, and the installer ZIP.
+same image as `boot.img` under the product name, and the installer ZIP
+`AERA-R1.0-Alpha-Unofficial-selene.zip`. The community announcement lists the
+4.19 image as `boot-4.19.img` (release asset `boot.img`) and the ZIP as
+`recovery.zip` (release asset `AERA-R1.0-Alpha-Unofficial-selene.zip`).
 
 If `current-slot` is not `_a`, the phone will boot the other slot, not this
 image. The verified path is slot `_a`; switching slots or flashing `boot_b` is
@@ -203,6 +207,8 @@ dual-boot rollback from this project is `AERA-selene-dualboot-dieD419.img`
 - **Slot `_b` is untested.** The boot script handles the suffix in code, but
   only `_a` was booted on hardware.
 - **Mobile data is not available.** WiFi is the only network path.
+- **Browser untested.** The browser was not exercised in the release hardware
+  pass; the UI/browser run only through the silent audio fallback.
 - **WiFi release tests still open:** saved-network auto-connect after reboot,
   manual join, off/on/off/on, disconnect/reconnect, MAC stability,
   Unicode/symbol credentials and Android WiFi after recovery are not yet

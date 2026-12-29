@@ -4,8 +4,8 @@ An AERA (Android 16) device tree for the **Xiaomi Redmi 10 / Redmi 10 Prime**
 (codename `selene` / `selenes`), shipped as a **boot image** — selene has no
 recovery partition, so recovery lives in `boot`.
 
-Maintainer: **Blu** (`AERA_MAINTAINER="Blu"` in `vendorsetup.sh`, inside the
-selected-device guard).
+Maintainer: **Blu** (`@realblu`; `AERA_MAINTAINER="Blu"` in `vendorsetup.sh`,
+inside the selected-device guard).
 
 ```
 Device      Xiaomi Redmi 10 (selene)
@@ -41,6 +41,9 @@ The release carries one boot image per verified ROM lane:
 Current release: [`aera-selene-52547518639`](https://github.com/GlitchedBlue/android_device_xiaomi_selene-AERA/releases/tag/aera-selene-52547518639)
 — `boot.img` `67,108,864` bytes, sha256 `4975097f977074b0d87f145bc4dbbfd02000ebd3a7450b185b2cf05b228f20a4`; `boot-4.14.img`
 `67,108,864` bytes, sha256 `ed558f6f3906dc485cdea462cc90135aacb0c4600e8ae26ff7e23251ddec8011`.
+The community announcement lists these assets as `boot-4.19.img` (release
+asset `boot.img`), `boot-4.14.img`, and `recovery.zip` (release asset
+`AERA-R1.0-Alpha-Unofficial-selene.zip`).
 
 | Area | State |
 | --- | --- |
@@ -52,14 +55,15 @@ Current release: [`aera-selene-52547518639`](https://github.com/GlitchedBlue/and
 | Boot / UI / touch | **Works** — tested on `boot_a` |
 | FBE decryption | **Works** — verified on clean-flashed LineageOS 24 with `boot.img` and on stock MIUI 14 with `boot-4.14.img`; PIN unlock verified on stock MIUI during bring-up |
 | Backup / restore / zip install | **Works** — verified during bring-up; release ZIP install re-verified on LineageOS 24 |
-| GPU acceleration | **Works** — zero-copy on LineageOS 24 with `boot.img` (4.19); CPU-readback fallback on stock MIUI 14 with `boot-4.14.img` (4.14) |
+| GPU acceleration | **Works on both 4.19 and 4.14 (Mali-G52 MC2 / HWC2)** — zero-copy on LineageOS 24 with `boot.img` (4.19); CPU-readback fallback on stock MIUI 14 with `boot-4.14.img` (4.14) |
 | MTP | **Works** — FunctionFS (`ffs.mtp`), no kernel `f_mtp` needed |
 | exFAT MicroSD | **Works** — kernel `exfat` driver; `exfat-fuse` is broken on this kernel |
-| WiFi | **Works** — MTK connsys bring-up + AERA's own `wpa_supplicant`; verified on LineageOS 24 with `boot.img` (`wpa_cli` PONG/scan) and on stock MIUI 14 with `boot-4.14.img` (AERA WiFi RPC/UI: enabled, scanned networks); bring-up DHCP/ping/DNS/HTTP |
+| WiFi | **Works — scan + supplicant verified on both kernels** — MTK connsys bring-up + AERA's own `wpa_supplicant`; LineageOS 24 with `boot.img` (`wpa_cli` PONG/scan) and stock MIUI 14 with `boot-4.14.img` (AERA WiFi RPC/UI: enabled, scanned networks); bring-up DHCP/ping/DNS/HTTP; full release connection matrix still open |
 | Screenshots | **Works** — captured from the HWC2 client target, not the software canvas |
 | Dual boot | **Works** — the lane image boots the ROM normally and AERA on recovery request: LineageOS 24 with `boot.img`; stock MIUI 14 with `boot-4.14.img` (first boot after a fresh MIUI data wipe may need a second boot) |
 | Audio | **Not implemented** — AERA's silent fallback only; no audible playback (see *Audio*) |
 | Mobile data | **Not enabled** — intentional; WiFi is the only network path |
+| Browser | **Untested** — not exercised in the release hardware pass; the UI/browser run only through the silent audio fallback |
 
 ### Verified on the device
 
@@ -380,6 +384,9 @@ leaves no new log there. Reproduce failures by eye, or add your own logging.
 - **Mobile data is not implemented.** The `ccmni*` interfaces exist, but there
   is no RIL, netd, telephony stack or `aera-cellular-provider`. WiFi is the only
   network path. `AERA_ENABLE_MOBILE_DATA` is deliberately left unset.
+- **Browser untested.** The browser was not exercised in the release hardware
+  pass; the UI/browser run only through AERA's silent audio fallback, with no
+  audible sound.
 - **Only boot slot `_a` is tested on hardware.** The boot script derives the
   slot suffix and handles `_b` in code, but `vendor_b`/`system_b` has not been
   booted. Flash `boot_a`, keep a rollback image, and treat `_b` as untested.
@@ -502,12 +509,15 @@ the chain).
 
 A successful release carries:
 
-- `boot.img` — the 4.19 image for LineageOS 24 / 4.19 vendors;
+- `boot.img` — the 4.19 image for LineageOS 24 / 4.19 vendors (listed as
+  `boot-4.19.img` in the community announcement);
   `AERA-R1.0-Alpha-Unofficial-selene.img` is the same image under the build
   product name;
 - `boot-4.14.img` — the 4.14 image for stock MIUI 14 only (same AERA ramdisk,
-  LittleSpammyMailman 4.14.357 kernel and stock MIUI 14 device tree);
-- `AERA-R1.0-Alpha-Unofficial-selene.zip` — AERA's installer ZIP;
+  LittleSpammyMailman (`@sabrinum0`) 4.14.357 kernel and stock MIUI 14 device
+  tree);
+- `AERA-R1.0-Alpha-Unofficial-selene.zip` — AERA's installer ZIP (listed as
+  `recovery.zip` in the community announcement);
 - `gralloc.mt6768.so` — the gralloc1 shim for the rescue-blob-store fallback.
 
 `AERA_MAINTAINER="Blu"`, build status, build type and the other shell exports
@@ -652,27 +662,29 @@ device/xiaomi/selene/
 
 ## Credits
 
-- **Blu** — selene maintainer; device bring-up, boot-only GPU path and release
-  packaging
+- **Blu** (`@realblu`) — selene maintainer; device bring-up, boot-only GPU path
+  and release packaging
 - AERA Recovery Project — device-tree format and recovery source
 - [apkreader](https://github.com/apkreader) — stock-driver Mali GPU backend
   (`mali-testing`)
-- [AzzyC](https://github.com/AzzyC) — [Action-OFRP-Builder](https://github.com/AzzyC/Action-OFRP-Builder).
+- [AzzyC](https://github.com/AzzyC) (`@invisibazinga`) — [Action-OFRP-Builder](https://github.com/AzzyC/Action-OFRP-Builder).
   The runner recipe this workflow is based on, and the ccache setup that takes
   the build step from 2h06m to 1h28m: `ubuntu-24.04` with its 145 GB root disk,
   slimhub, 30 GB swap, and ccache wired in through `CC_WRAPPER`.
-- [ILYESwsa](https://github.com/ILYESwsa) — [pbrp_device_oppo_f11](https://github.com/ILYESwsa/pbrp_device_oppo_f11).
+- [ILYESwsa](https://github.com/ILYESwsa) (`@ilyesch_0`) — [pbrp_device_oppo_f11](https://github.com/ILYESwsa/pbrp_device_oppo_f11).
   The `.repo` source-cache measurements (18.8 GB restored in 3m39s, sync 3m46s,
   ~12 min saved per attempt) and the `GOGC` / `GOMEMLIMIT` / `GOMAXPROCS` values
   used here — the same manifest on the same runner class.
 - PitchBlackRecoveryProject — selene hardware tree (kernel, HALs, fstab, init)
-- [creativchic](https://github.com/creativchic) — the 4.19.325 kernel prebuilt
-  used by `boot.img` for the LineageOS 24 lane. It is the selene kernel with
-  `CONFIG_WLAN_DRV_BUILD_IN` and a Mali DDK new enough for the LineageOS 24
-  r32p1 userspace, which is what makes WiFi and zero-copy GPU acceleration
-  possible on that lane.
-- LittleSpammyMailman — the 4.14.357 kernel prebuilt used by `boot-4.14.img`,
-  the stock MIUI 14 lane.
+- [creativchic](https://github.com/creativchic) (`@irealvrdons`) — vendor and the
+  4.19.325 kernel prebuilt used by `boot.img` for the LineageOS 24 lane. It is
+  the selene kernel with `CONFIG_WLAN_DRV_BUILD_IN` and a Mali DDK new enough
+  for the LineageOS 24 r32p1 userspace, which is what makes WiFi and zero-copy
+  GPU acceleration possible on that lane.
+- LittleSpammyMailman (`@sabrinum0`) — the 4.14.357 kernel prebuilt used by
+  `boot-4.14.img`, the stock MIUI 14 lane.
+- `@thedadunknown`, `@zelesta7`, `@Fah4d979` and the whole selene community —
+  support and feedback
 - TeamWin / OrangeFox / LineageOS — upstream recovery work
 
 Current status and evidence are in [`HANDOFF.md`](HANDOFF.md). The AERA wiki

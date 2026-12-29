@@ -1794,5 +1794,9 @@ AERA's path and can hit a stale Android socket returning `Connection refused`.
   entry. Normal `fastboot reboot` hands off to the installed ROM.
 - Audio remains AERA's silent fallback only (`aera-audio-null-bridge`, no
   `aera-audio-bridge`); mobile data remains intentionally absent.
-- Credits: the 4.19.325 kernel prebuilt is attributed to `creativchic` (README
-  keeps ILYESwsa, AzzyC and C for the AERA tree heritage).
+- Credits: the 4.19.325 kernel prebuilt is attributed to `creativchic`
+  (`@irealvrdons`); the 4.14.357 kernel to `LittleSpammyMailman`
+  (`@sabrinum0`). README keeps ILYESwsa (`@ilyesch_0`), AzzyC
+  (`@invisibazinga`) and C for the AERA tree heritage; the community post also
+  thanks `@thedadunknown`, `@zelesta7`, `@Fah4d979` and the whole selene
+  community.

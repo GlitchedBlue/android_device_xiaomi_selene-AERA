@@ -19,6 +19,7 @@ pointer to evidence or an explicit "not tested" label.
 | Wi-Fi | partial | LineageOS 24 + `boot.img`: supplicant/`wpa_cli` PONG/scan verified on the release; stock MIUI 14 + `boot-4.14.img`: AERA WiFi RPC/UI verified (enabled, scanned networks; manual `wpa_cli ping` is `Permission denied` on MIUI); fresh-`/data` socket-dir fix verified; full release connection matrix open |
 | Mobile data | **not implemented** | intentional; WiFi-only, no `aera-cellular-provider` |
 | Audio | **not implemented** (optional) | silent fallback only; kernel ALSA card present but no AERA bridge |
+| Browser | **untested** | not exercised in the release hardware pass; the UI/browser run through the silent audio fallback |
 | USB & PC | done, fastbootd re-test open | MTP, exFAT, USB init verified; fastbootd actual slot/partition state not re-tested in this pass |
 | Settings | done, persistence re-test open | early caches at `/data/recovery`; locked-user persistence not re-verified |
 | Release checks | in progress / honest | status Unofficial, limitations published, CI builds real artifacts |
@@ -363,7 +364,8 @@ pointer to evidence or an explicit "not tested" label.
     unsupported. `boot-4.14.img` on LOS24 vendor — GPU DDK mismatch.
 - Still open on the release artifact: full Wi-Fi matrix above, slot `_b`,
   fastbootd state, sideload smoke test, secondary user, no-passcode/locked-user
-  settings, non-MIUI 4.14 vendors, and audio (not implemented). `format-data`
+  settings, non-MIUI 4.14 vendors, browser (untested), and audio (not
+  implemented). `format-data`
   was attempted and **fails** while MIUI's `dm-8` mapping is active (`make_f2fs
   ... /dev/block/mmcblk0p53 ... Error: In use by the system!`; `aera wipe data`
   fails; `partition /data unmap` is not a valid command) — not fixed in this
@@ -413,6 +415,9 @@ Missing `logcat` output can mean `logd` was not packaged; check
    fails with `make_f2fs ... /dev/block/mmcblk0p53 ... Error: In use by the
    system!` while MIUI's `dm-8` mapping is active; `aera wipe data` fails and
    `partition /data unmap` is not a valid command.
+9. Smoke-test the browser on both lanes (LineageOS 24 + `boot.img` and stock
+   MIUI 14 + `boot-4.14.img`) and record pass/fail; it is untested on the
+   release build.
 
 See [`../HANDOFF.md`](../HANDOFF.md) for the current release record and
 [`HISTORY.md`](HISTORY.md) for the detailed bring-up log.
