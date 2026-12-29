@@ -152,6 +152,32 @@ if [ ! -e /sys/class/net/wlan0 ]; then
     exit 1
 fi
 
+# wpa_cli / wpa_ctrl clients bind their own local control socket under the
+# compiled-in default directory (/data/vendor/wifi/wpa/sockets). On a freshly
+# formatted /data those directories do not exist until Android has booted and
+# created them; without them wpa_ctrl_open() fails with ENOENT before it even
+# reaches the supplicant's socket in /tmp/recovery/sockets. Create them here
+# (waiting briefly for /data to be mounted) so WiFi works on fresh data too.
+prepare_wpa_socket_dirs() {
+    local i=0
+    while [ "$i" -lt 50 ]; do
+        grep -q ' /data ' /proc/mounts && break
+        sleep 0.1
+        i=$((i + 1))
+    done
+    if ! grep -q ' /data ' /proc/mounts; then
+        log "wpa socket dirs: /data not mounted yet"
+        return 1
+    fi
+    for dir in /data/vendor/wifi/wpa/sockets /data/misc/wifi/sockets; do
+        mkdir -p "$dir" || { log "wpa socket dirs: mkdir $dir failed"; continue; }
+        chown wifi:wifi "$dir" 2>>"$LOG" || log "wpa socket dirs: chown $dir failed"
+        chmod 0770 "$dir" 2>>"$LOG" || log "wpa socket dirs: chmod $dir failed"
+    done
+    return 0
+}
+prepare_wpa_socket_dirs
+
 mkdir -p /tmp/recovery/sockets
 chmod 777 /tmp/recovery/sockets
 
