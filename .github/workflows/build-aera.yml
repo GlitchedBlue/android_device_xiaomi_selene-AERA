@@ -119,6 +119,17 @@ jobs:
           fi
           echo "head ${sha}"
 
+          # Docs-only commits carry [skip ci] so a push does not start a build.
+          # Cron ignores [skip ci], so without this the schedule gate would see
+          # no run for such a HEAD and queue a full build and release for a
+          # commit that changed only docs. Honour the marker here too.
+          if ! msg=$(curl -sS "${hdr[@]}" "${api}/commits/${sha}" | jq -r '.commit.message // ""'); then
+            echo "::warning::could not read HEAD commit; building anyway"
+          elif printf '%s' "${msg}" | grep -qF '[skip ci]'; then
+            echo "HEAD carries [skip ci]; nothing to build"
+            exit 0
+          fi
+
           if ! runs=$(curl -sS "${hdr[@]}" "${api}/actions/runs?head_sha=${sha}&per_page=100"); then
             echo "::warning::could not list runs; building anyway"
             echo "go=yes" >> "${GITHUB_OUTPUT}"
