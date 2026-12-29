@@ -14,8 +14,7 @@
 // uses, allocate one buffer, ask for its stride, release it. One adb command,
 // no restart, and the shim's own log is printed at the end.
 //
-// It is built by .github/workflows/gralloc1-shim.yml (NDK, seconds), NOT by
-// Soong -- it is a debugging tool, not part of the image.
+// It is a debugging tool, not built by Soong and not part of the image.
 //
 // Usage on the device:
 //

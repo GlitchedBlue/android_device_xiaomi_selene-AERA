@@ -41,12 +41,6 @@ on:
       - aera-16.0
     paths:
       - 'device/**'
-      # The gralloc1 shim has its own minute-long workflow
-      # (.github/workflows/gralloc1-shim.yml). It is staged into the blob store
-      # on the rescue partition and loaded through ro.aera.gpu.gralloc, so it is
-      # not part of the ramdisk: an image build only re-validates it. Editing it
-      # alone must not cost two and a half hours.
-      - '!device/xiaomi/selene/gralloc1_compat/**'
       # A patch to a synced project only takes effect in an image build.
       - 'patches/**'
       - '.github/workflows/build-aera.yml'
