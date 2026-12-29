@@ -86,11 +86,12 @@ namespace {
 const uint64_t kProducerUsage = GRALLOC1_PRODUCER_USAGE_GPU_RENDER_TARGET |
                                 GRALLOC1_PRODUCER_USAGE_CPU_WRITE_OFTEN |
                                 GRALLOC1_PRODUCER_USAGE_CPU_READ_OFTEN;
-// CLIENT_TARGET (1<<12) is deliberately absent: on this vendor allocator it
-// selects ION heap 11 (MULTIMEDIA_SEC), which the custom 4.14 kernel does not
-// register, so ion_alloc_fd fails ENODEV and EGL_BAD_PARAMETER follows. With
-// it cleared the allocator picks heap 10 (ion_mm_heap), a normal dma-buf.
+// CLIENT_TARGET (1<<12) selects ION heap 11 (MULTIMEDIA_SEC), the scanout
+// allocation Mali imports zero-copy on 4.19. The custom 4.14 kernel does not
+// register that heap and rejects the allocation; the shim retries without this
+// bit and lands on heap 10 (ion_mm_heap), which exercises the readback path.
 const uint64_t kConsumerUsage = GRALLOC1_CONSUMER_USAGE_HWCOMPOSER |
+                                GRALLOC1_CONSUMER_USAGE_CLIENT_TARGET |
                                 GRALLOC1_CONSUMER_USAGE_CPU_READ_OFTEN;
 
 // The shim writes its probe attempts here (it has no liblog on purpose).

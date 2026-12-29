@@ -341,22 +341,20 @@
  #include <unistd.h>
  
  #include <atomic>
-@@ -31,9 +32,13 @@ constexpr uint64_t kProducerUsage =
+@@ -31,6 +32,12 @@ constexpr uint64_t kProducerUsage =
      GRALLOC1_PRODUCER_USAGE_GPU_RENDER_TARGET |
      GRALLOC1_PRODUCER_USAGE_CPU_WRITE_OFTEN |
      GRALLOC1_PRODUCER_USAGE_CPU_READ_OFTEN;
-+// CLIENT_TARGET is deliberately absent. On MediaTek's allocator it selects ION
-+// heap 11 (MULTIMEDIA_SEC), which the custom 4.14 kernel does not register, so
-+// ION_IOC_ALLOC fails ENODEV and EGL reports EGL_BAD_PARAMETER. Without it the
-+// allocator uses heap 10 (ion_mm_heap), an ordinary dma-buf that the composer
-+// scans out the same way.
++// CLIENT_TARGET asks MediaTek's allocator for its dedicated scanout heap (ION
++// heap 11, MULTIMEDIA_SEC), which is the allocation the Mali EGL driver imports
++// zero-copy on 4.19. The custom 4.14 kernel does not register that heap and
++// rejects the allocation; the gralloc1 shim then retries with CLIENT_TARGET
++// cleared, which selects heap 10 (ion_mm_heap) and lets the renderer fall back
++// to CPU readback into the scanout dma-buf.
  constexpr uint64_t kConsumerUsage =
      GRALLOC1_CONSUMER_USAGE_HWCOMPOSER |
--    GRALLOC1_CONSUMER_USAGE_CLIENT_TARGET |
-     GRALLOC1_CONSUMER_USAGE_CPU_READ_OFTEN;
- constexpr uint64_t kNativeUsage = GRALLOC_USAGE_HW_RENDER |
-     GRALLOC_USAGE_HW_COMPOSER | GRALLOC_USAGE_HW_FB |
-@@ -61,6 +66,8 @@ struct MaliDisplay::Impl {
+     GRALLOC1_CONSUMER_USAGE_CLIENT_TARGET |
+@@ -61,6 +68,8 @@ struct MaliDisplay::Impl {
    hwc2_device_t* composer = nullptr;
    buffer_handle_t buffers[kMaxBufferCount] = {};
    ANativeWindowBuffer native[kMaxBufferCount] = {};
@@ -365,7 +363,7 @@
    int fences[kMaxBufferCount] = {-1, -1, -1};
    unsigned buffer_count = 2;
    int last_buffer = -1;
-@@ -133,6 +140,7 @@ struct MaliDisplay::Impl {
+@@ -133,6 +142,7 @@ struct MaliDisplay::Impl {
        destroy_layer(composer, display.load(), layer);
      if (composer) composer->common.close(&composer->common);
      for (unsigned i = 0; i < buffer_count; ++i) {
@@ -373,7 +371,7 @@
        if (fences[i] >= 0) close(fences[i]);
        if (buffers[i] && release) release(allocator, buffers[i]);
      }
-@@ -185,8 +193,11 @@ void* MaliDisplay::OpenDriver() {
+@@ -185,8 +195,11 @@ void* MaliDisplay::OpenDriver() {
    }
    state.driver_namespace = create("aera_mali", libraries.c_str(), libraries.c_str(),
                                    1, permitted.c_str(), nullptr);
@@ -386,7 +384,7 @@
      Fail("driver namespace");
      return nullptr;
    }
-@@ -348,6 +359,35 @@ bool MaliDisplay::DescribeBuffer(unsigned index, int* fd, unsigned* stride) cons
+@@ -348,6 +361,35 @@ bool MaliDisplay::DescribeBuffer(unsigned index, int* fd, unsigned* stride) cons
    return true;
  }
  

@@ -707,6 +707,25 @@ gralloc1_error_t Allocate(gralloc1_device_t*, uint32_t count,
     uint32_t stride = 0;
     bool allocated = TryAllocate(source, &handle, &stride, g_allocator.format_type,
                                  g_allocator.layer_count, "primary");
+    // CLIENT_TARGET selects the dedicated scanout heap (ION heap 11,
+    // MULTIMEDIA_SEC) that the Mali EGL driver imports zero-copy on 4.19.
+    // Kernels that do not register that heap (the custom 4.14) reject the
+    // allocation, so retry once without the bit: the allocator then picks
+    // heap 10 (ion_mm_heap), a plain dma-buf the composer still scans out and
+    // the renderer can fill through CPU readback.
+    if (!allocated &&
+        (slot->consumer_usage & GRALLOC1_CONSUMER_USAGE_CLIENT_TARGET) != 0) {
+      const uint64_t without_client_target =
+          slot->consumer_usage &
+          ~static_cast<uint64_t>(GRALLOC1_CONSUMER_USAGE_CLIENT_TARGET);
+      Log("allocation with CLIENT_TARGET failed; retrying without it "
+          "(consumer=%#llx -> %#llx)",
+          static_cast<unsigned long long>(slot->consumer_usage),
+          static_cast<unsigned long long>(without_client_target));
+      source.Set64(kConsumerUsageOff, without_client_target);
+      allocated = TryAllocate(source, &handle, &stride, g_allocator.format_type,
+                              g_allocator.layer_count, "no-client-target");
+    }
     if (!allocated) {
       Config config;
       ReadConfig(&config);
