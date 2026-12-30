@@ -167,12 +167,12 @@ TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888
 # The recovery tree's pack_ramdisk.py packs most of the runtime into
 # aera-runtime.tar.xz and unpacks it from early-init with the static BusyBox,
 # while the bootstrap closure (init, recovery, ADB, linker libraries) stays
-# directly in the outer ramdisk. Measured on the release ramdisk:
-# 53,771,036 -> 43,727,094 bytes (-10,043,942 bytes / 9.58 MiB), leaving
+# directly in the outer ramdisk. Measured on the published release ramdisk:
+# 53,771,036 -> 43,869,695 bytes (-9,901,341 bytes / 9.44 MiB), leaving
 # 8.62 MiB free with the tested 13.9 MB LittleSpammyMailman 4.19 AnyKernel3
-# kernel and room for kernels up to ~22 MiB on either lane. The outer ramdisk
-# must stay gzip: the stock 4.14 kernel only has CONFIG_RD_GZIP, so the xz
-# payload is unpacked by userspace, not by the kernel.
+# kernel and room for kernels up to ~21.75 MiB (4.19) / ~22.03 MiB (4.14).
+# The outer ramdisk must stay gzip: the stock 4.14 kernel only has
+# CONFIG_RD_GZIP, so the xz payload is unpacked by userspace, not the kernel.
 AERA_USE_EXTREME_COMPRESSION := 1
 
 # selene uses MediaTek metadata encryption + FBE v2 (keymaster 4.1 beanpod).
