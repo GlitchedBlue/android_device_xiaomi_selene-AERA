@@ -250,15 +250,41 @@ dual-boot rollback from this project is `AERA-selene-dualboot-dieD419.img`
 | `format-data` fails with `Error: In use by the system!` | Known defect on MIUI-encrypted `/data` (active `dm-8`); not fixed in this release |
 | No sound in AERA | Expected: only the silent fallback bridge is built |
 | Fastboot rejects the image | AVB/verification still enabled; flash the stock `vbmeta.img` with verification disabled |
+| AnyKernel3 aborts with `New image larger than target partition` | The kernel plus the old uncompressed ramdisk does not fit 64 MiB; use a build from `a5493b4` onward or repack with `tools/repack-aera.py` |
+| Phone hangs after flashing an AnyKernel3 ZIP | The ZIP probably wrote its own `dtbo`; restore the stock `dtbo` with `fastboot flash dtbo_a stock-dtbo.img` (or mtkclient) and use a kernel-only package |
 | Flash wrote the wrong slot | Check `fastboot getvar current-slot`; only `boot_a` is tested |
 
-### The image is close to the partition limit
+### Image size, runtime compression and AnyKernel3 kernels
 
-The dual-boot image content is about 63.15 MiB of the 64 MiB `boot` partition
-and the released files are padded to 67,108,864 bytes. That leaves little
-ramdisk headroom, so adding large files to `recovery/root` can push it over and
-produce a black screen. Check the output size before flashing a locally built
-image.
+Builds from `a5493b4` pack the recovery runtime into `aera-runtime.tar.xz`
+(`AERA_USE_EXTREME_COMPRESSION := 1`) and unpack it from early-init with the
+static BusyBox (`tar -xJpf /aera-runtime.tar.xz -C /`). The outer ramdisk stays
+gzip because the stock 4.14 kernel only has `CONFIG_RD_GZIP`, so the xz payload
+is unpacked by userspace, not the kernel.
+
+The ramdisk shrank from 53,771,036 to 43,727,094 bytes (-10,043,942 bytes /
+9.58 MiB). Image content is:
+
+| Image | Content | Free in 64 MiB `boot` | Max raw kernel |
+| --- | --- | --- | --- |
+| `boot.img` (4.19) | 56,541,184 bytes (53.92 MiB) | 10.08 MiB | ~21.9 MiB |
+| `boot-4.14.img` (4.14) | 55,228,416 bytes (52.67 MiB) | 11.33 MiB | ~22.1 MiB |
+
+The released files are padded to 67,108,864 bytes. Adding large files to
+`recovery/root` still grows the outer ramdisk; check the output size before
+flashing a locally built image.
+
+AnyKernel3 repacks work with the packed ramdisk: the tested LittleSpammyMailman
+4.19.325 AK3 ZIP repacked `boot_a` to 58,066,944 bytes (55.38 MiB, 8.62 MiB
+free) and left `dtbo_a` untouched. Unpacking adds about 3.4–4.8 s to recovery
+early boot (`AERA runtime: unpacked successfully in ... ms`).
+
+AnyKernel3's `write_boot` also flashes a `dtbo` file from the ZIP if present.
+That overwrites `dtbo_a`; a `dtbo` that does not match your phone's stock
+`dtbo` can leave the phone unresponsive. Prefer a kernel-only package (no
+`dtbo`), or keep the stock `dtbo` image from the matching ROM and restore it
+with `fastboot flash dtbo_a stock-dtbo.img` (or mtkclient) if the phone does
+not boot.
 
 ## Release evidence
 

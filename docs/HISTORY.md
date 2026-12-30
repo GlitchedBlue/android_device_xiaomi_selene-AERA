@@ -1783,6 +1783,22 @@ directory` even though AERA's `wpa_supplicant` was listening in
 `0770`) before starting the supplicant. `wpa_cli -i wlan0` without `-p` is not
 AERA's path and can hit a stale Android socket returning `Connection refused`.
 
+### Runtime compression for AnyKernel3 kernels (`a5493b4`, 2026-12-30)
+
+The 64 MiB boot partition left only ~12.3–12.6 MiB for the kernel around the
+53.77 MB compressed hybrid ramdisk, so AnyKernel3 ZIPs with larger kernels
+aborted with `New image larger than target partition. Aborting...` before
+writing. `AERA_USE_EXTREME_COMPRESSION := 1` packs the recovery runtime into
+`aera-runtime.tar.xz` (16,165,292 bytes, 3,128 files) and keeps the bootstrap
+closure (init, recovery, ADB, linker libraries, static BusyBox) in the outer
+gzip ramdisk; early-init unpacks the xz payload with BusyBox (`tar -xJpf`). The
+outer ramdisk stays gzip because the stock 4.14 kernel only has
+`CONFIG_RD_GZIP`. Ramdisk: 53,771,036 -> 43,727,094 bytes (-10,043,942 bytes /
+9.58 MiB). Hardware-verified on packed 4.14 and 4.19 test images; the
+LittleSpammyMailman 4.19.325 AK3 ZIP repacked `boot_a` to 58,066,944 bytes
+(8.62 MiB free), left `dtbo_a` unchanged, and booted AERA (runtime unpacked in
+3360 ms, zero-copy GPU, `/data` `dm-6`) and normal LineageOS 24.
+
 ### Other verified state and docs corrections
 
 - Release `52519926371` (4.19 + 4.14 assets) verified on stock MIUI 14 and

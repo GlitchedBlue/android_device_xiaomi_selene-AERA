@@ -45,6 +45,10 @@ The community announcement lists these assets as `boot-4.19.img` (release
 asset `boot.img`), `boot-4.14.img`, and `recovery.zip` (release asset
 `AERA-R1.0-Alpha-Unofficial-selene.zip`).
 
+Builds from `a5493b4` (2026-12-30) onward pack the recovery runtime to leave
+headroom for AnyKernel3 kernels (see *Runtime compression and AnyKernel3
+kernels*); the release above predates that change.
+
 | Area | State |
 | --- | --- |
 | Device tree structure | Done |
@@ -86,6 +90,18 @@ artifact.
   `AERA-R1.0-Alpha-Unofficial-selene.zip` installed on-device with `aera flash`
   (`Finished installing AERA!`, exit 0), patched `boot_a`/`boot_b`, and booted
   AERA with the same kernel, boot HAL and zero-copy GPU.
+- **Runtime compression and AnyKernel3 kernel, 2026-12-30 (`a5493b4`):**
+  packed 4.19 test image (`5095c8c8…`, dieD 4.19.325) booted on LineageOS 24:
+  `AERA runtime: unpacked successfully in 4720 ms`, `/data` `dm-6` f2fs 47 GB,
+  zero-copy GPU, ADB. Packed 4.14 test image (`8ee2acb4…`) booted on stock
+  MIUI 14 with ADB, runtime unpacked and storage mounted. The LittleSpammyMailman
+  4.19.325 AK3 ZIP (`c2eae50c…`, kernel only, no `dtbo`) flashed through AERA
+  on the packed 4.19 image repacked `boot_a` to `c65a5626…` (kernel 13,906,430,
+  ramdisk 43,730,223, recovery_dtbo 278,528, dtb 145,796; 58,066,944 bytes /
+  55.38 MiB, 8.62 MiB free), left `dtbo_a` unchanged, and booted AERA on
+  `4.19.325-cip136-st20-LittleSpammyMailman-2026.11-l24 #8` with runtime
+  unpacked in 3360 ms, zero-copy GPU, `/data` `dm-6` f2fs and ADB; normal
+  LineageOS 24 boot also worked.
 - **WiFi on LineageOS 24 with `boot.img`, 2026-12-29:** `wlan0` registered,
   `wpa_supplicant` running, `/tmp/recovery/sockets/wlan0` answers `PONG`,
   `status` is `DISCONNECTED` (no saved network), `scan` returns `OK` and APs.
@@ -358,9 +374,28 @@ Two things decide whether this works, and both cost a bootloop to learn:
    boots at all: no system, no recovery, just a loop. Assert the DTB magic
    (`d00dfeed`) when repacking.
 
-Sizes are the other constraint. AERA's ramdisk compresses to ~53.4 MB and the
-system's to ~38 MB, so the merged image is 63.15 MiB of the 64 MiB partition —
-it fits, but a merged AERA + OrangeFox ramdisk does not.
+### Runtime compression and AnyKernel3 kernels
+
+Sizes are the other constraint. The recovery runtime is packed into
+`aera-runtime.tar.xz` (`AERA_USE_EXTREME_COMPRESSION := 1`) and unpacked from
+early-init by the static BusyBox, while the bootstrap closure (init, recovery,
+ADB, linker libraries, BusyBox) stays directly in the outer ramdisk. The outer
+ramdisk remains gzip because the stock 4.14 kernel only has `CONFIG_RD_GZIP`,
+so the xz payload is unpacked by userspace, not the kernel.
+
+The release ramdisk shrank from 53,771,036 to 43,727,094 bytes
+(-10,043,942 bytes / 9.58 MiB). Image content is 56,541,184 bytes (53.92 MiB,
+10.08 MiB free) for the 4.19 `boot.img` and 55,228,416 bytes (52.67 MiB,
+11.33 MiB free) for the 4.14 `boot-4.14.img`, leaving room for kernels up to
+about 21.9 MiB (4.19) / 22.1 MiB (4.14). The tested LittleSpammyMailman 4.19
+AnyKernel3 ZIP repacked `boot_a` to 58,066,944 bytes (55.38 MiB, 8.62 MiB
+free). Unpacking adds about 3.4–4.8 s to early boot
+(`AERA runtime: unpacked successfully in ... ms`).
+
+AnyKernel3 packages that include a `dtbo` file overwrite `dtbo_a`. Only flash
+a package whose `dtbo` matches your phone's stock `dtbo`; otherwise use a
+kernel-only package, or restore the stock `dtbo` image if the phone does not
+boot.
 
 Verified on the device: on LineageOS 24 with `boot.img` normal boot reaches the
 ROM and `adb reboot recovery` / `fastboot reboot recovery` comes up with
@@ -402,6 +437,14 @@ leaves no new log there. Reproduce failures by eye, or add your own logging.
   rejected by 4.19.325) and the GPU falls back to CPU readback. `boot-4.14.img`
   is for stock MIUI 14 only; on LineageOS 24 the GPU fails with the DDK version
   mismatch (`user 11.31, kernel 11.27`).
+- **AnyKernel3 packages with a `dtbo` can break boot.** A package's `dtbo`
+  overwrites `dtbo_a`; if it does not match the phone's stock `dtbo`, the phone
+  can hang with no USB/ADB. Keep the stock `dtbo` image from the matching ROM
+  and restore it via `fastboot flash dtbo_a` (or mtkclient) if needed.
+  Kernel-only packages leave `dtbo_a` untouched.
+- **Runtime unpack adds ~3.4–4.8 s** to recovery early boot (`AERA runtime:
+  unpacked successfully in ... ms`); the payload is unpacked from
+  `/aera-runtime.tar.xz` on every recovery boot.
 - **WiFi release-test gaps.** WPA3/SAE is untested and absent from the driver's
   advertised `key_mgmt`; WPA3-only networks may fail. WPA2-PSK and
   DHCP/ping/DNS/HTTP were verified on the bring-up build; `wpa_cli` scan/PONG

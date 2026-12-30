@@ -20,6 +20,10 @@ open release-test gaps, is in [`docs/BRINGUP.md`](docs/BRINGUP.md).
 | Other assets | `AERA-R1.0-Alpha-Unofficial-selene.img` (same as `boot.img`), `AERA-R1.0-Alpha-Unofficial-selene.zip` (`recovery.zip` in the announcement), `gralloc.mt6768.so` (fallback only) |
 | Tested slot | `boot_a` (`/dev/block/mmcblk0p27`); `boot_b` (`mmcblk0p43`) untested |
 
+The runtime-compression change (`a5493b4`, 2026-12-30) is not in release
+`52547518639`; it ships in the next CI build (see *Runtime compression and
+AnyKernel3 kernels* below).
+
 Flash **one image** to `boot_a`, matching the ROM lane:
 
 ```bash
@@ -48,6 +52,51 @@ The two lanes (do not cross them):
   silent audio, normal MIUI boot on initialized data. On LineageOS 24 vendor it
   boots and mounts `/data`, but the GPU fails (`user 11.31, kernel 11.27`); that
   vendor is a 4.19 vendor and out of scope for this lane.
+
+## Runtime compression and AnyKernel3 kernels (`a5493b4`, 2026-12-30)
+
+The 64 MiB boot partition could not fit larger AnyKernel3 kernels around the
+old 53.77 MB compressed hybrid ramdisk, which left only ~12.3–12.6 MB of kernel
+headroom. `device/xiaomi/selene/BoardConfig.mk` now sets
+`AERA_USE_EXTREME_COMPRESSION := 1`: the recovery tree's `pack_ramdisk.py` packs
+most of the runtime into `aera-runtime.tar.xz` (16,165,292 bytes, 3,128 files)
+and early-init unpacks it with static BusyBox (`busybox tar -xJpf
+/aera-runtime.tar.xz -C /`); the bootstrap closure (init, recovery, ADB, linker
+libraries, BusyBox) stays directly in the outer ramdisk. The outer ramdisk stays
+gzip because the stock 4.14 kernel only has `CONFIG_RD_GZIP`, so the xz payload
+is unpacked by userspace, not the kernel.
+
+Measured on the release ramdisk: 53,771,036 -> 43,727,094 bytes (-10,043,942
+bytes / 9.58 MiB). Image content: 4.19 `boot.img` 56,541,184 bytes (53.92 MiB,
+10.08 MiB free); 4.14 `boot-4.14.img` 55,228,416 bytes (52.67 MiB, 11.33 MiB
+free). Kernel headroom is about 21.9 MiB (4.19) / 22.1 MiB (4.14).
+
+Hardware verification (2026-12-30):
+
+- Packed 4.19 test image `5095c8c8…` (dieD 4.19.325) on LineageOS 24: AERA
+  recovery booted, `AERA runtime: unpacked successfully in 4720 ms`, `/data`
+  `dm-6` f2fs 47 GB, zero-copy GPU, ADB.
+- Packed 4.14 test image `8ee2acb4…` on stock MIUI 14: AERA booted, ADB worked,
+  runtime unpacked, storage mounted.
+- LittleSpammyMailman 4.19.325 AK3 ZIP (2026.11.05, sha256 `c2eae50c…`, kernel
+  only, no `dtbo`) flashed through AERA on the packed 4.19 image: repacked
+  `boot_a` to `c65a5626…` (kernel 13,906,430, ramdisk 43,730,223, recovery_dtbo
+  278,528, dtb 145,796; 58,066,944 bytes / 55.38 MiB, 8.62 MiB free), left
+  `dtbo_a` unchanged (stock `bc5b16db…`). AERA recovery booted on
+  `4.19.325-cip136-st20-LittleSpammyMailman-2026.11-l24 #8`, runtime unpacked in
+  3360 ms, zero-copy GPU (`Mali HWC2 GPU ready: Mali-G52 MC2; 2 shared buffers
+  without readback`), `/data` `dm-6` f2fs, ADB; normal LineageOS 24 boot also
+  worked.
+
+AnyKernel3 caveat: `write_boot` flashes a `dtbo` file from the ZIP if present.
+A package whose `dtbo` does not match the phone's stock `dtbo` can leave the
+phone unresponsive; keep the stock `dtbo` image and restore it with `fastboot
+flash dtbo_a` (or mtkclient) if needed. Kernel-only packages leave `dtbo_a`
+untouched.
+
+CI run `52770356540` was started for `a5493b4` to build the first release with
+this change; hardware re-test of the CI-built `boot.img` / `boot-4.14.img` is
+pending.
 
 ## What works (verified on device)
 
@@ -228,6 +277,8 @@ Full detail and evidence pointers in [`docs/BRINGUP.md`](docs/BRINGUP.md).
    functional scripts and docs are authoritative.
 9. Browser: untested on the release build; the UI/browser run only through
    AERA's silent audio fallback.
+10. Runtime-compression release: hardware re-test of the CI-built `boot.img` /
+    `boot-4.14.img` (packed ramdisk) and AnyKernel3 flash pending.
 
 ## Rollback and rescue state
 
@@ -235,6 +286,11 @@ Full detail and evidence pointers in [`docs/BRINGUP.md`](docs/BRINGUP.md).
   `65275652ea012c5b04f85207c4d23627`.
 - Known-good dual-boot rollback `AERA-selene-dualboot-dieD419.img`, sha256
   `9BFE2A9C27424BEEEF7D21D52BCFF0416AFA49101E3F0AE21C859F626C04B467`.
+- Packed-ramdisk test images (2026-12-30): 4.19 `5095c8c8…` (dieD + packed
+  ramdisk) and 4.14 `8ee2acb4…`; AnyKernel3-repacked 4.19 `c65a5626…`
+  (LittleSpammyMailman 4.19.325 + packed ramdisk).
+- Stock `dtbo` for slot `_a` (stock MIUI/LOS24): file sha256 `12ebe310…`,
+  padded 8 MiB partition sha256 `bc5b16db…`.
 - Rescue blob store present at `/gpu-rescue/aera-gpu` (not needed for the
   boot-only path); raw backup in the local temp workspace
   `known-good/rescue_blobstore.img`.

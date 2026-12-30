@@ -118,6 +118,35 @@ python tools/repack-aera.py --donor stock-boot.img --kernel Image \
 have to be padded to flash, but the release images are, and a padded image is
 easier to spot-check with `md5sum`.
 
+## AnyKernel3 ZIPs and runtime compression
+
+Builds from `a5493b4` pack most of AERA's recovery runtime into
+`aera-runtime.tar.xz` and unpack it from early-init with the static BusyBox
+(`tar -xJpf`), keeping the outer ramdisk gzip because the stock 4.14 kernel only
+has `CONFIG_RD_GZIP`. That shrinks the ramdisk from 53,771,036 to 43,727,094
+bytes (-10,043,942 bytes / 9.58 MiB) and leaves room for larger kernels in the
+64 MiB boot partition:
+
+- `boot.img` (4.19) content 56,541,184 bytes (53.92 MiB), 10.08 MiB free,
+  kernel headroom ~21.9 MiB;
+- `boot-4.14.img` (4.14) content 55,228,416 bytes (52.67 MiB), 11.33 MiB
+  free, kernel headroom ~22.1 MiB.
+
+Measured with an AnyKernel3 repack: the LittleSpammyMailman 4.19.325 AK3 ZIP
+(2026.11.05, kernel only, sha256 `c2eae50c…`) flashed through AERA on the
+packed 4.19 image repacked `boot_a` to 58,066,944 bytes (55.38 MiB, 8.62 MiB
+free; kernel 13,906,430, ramdisk 43,730,223, recovery_dtbo 278,528, dtb
+145,796), left `dtbo_a` unchanged, and booted AERA on
+`4.19.325-cip136-st20-LittleSpammyMailman-2026.11-l24 #8` (runtime unpacked in
+3360 ms, zero-copy GPU on LineageOS 24, `/data` `dm-6` f2fs); normal LineageOS
+24 boot also worked.
+
+AnyKernel3's `write_boot` also flashes a `dtbo` file if the ZIP contains one.
+That overwrites `dtbo_a`; a `dtbo` that does not match the phone's stock `dtbo`
+can make the phone unresponsive. Prefer kernel-only ZIPs (no `dtbo`), or keep
+the stock `dtbo` from the matching ROM and restore it with `fastboot flash
+dtbo_a stock-dtbo.img` (or mtkclient) if the phone does not boot.
+
 ## Flashing
 
 selene cannot `fastboot boot` -- the bootloader only flashes. Keep a known-good
@@ -143,6 +172,7 @@ clean rollback; the known-good dual-boot rollback from the previous round is
 | Kernel | WiFi | GPU | Notes |
 | --- | --- | --- | --- |
 | dieD `4.19.325-cip136-st20-dieD` (`boot.img`) | yes (in-tree; `wpa_cli` PONG/scan on LineageOS 24) | yes — zero-copy on LineageOS 24 (`r32p1`, UK 11.38); **not supported on stock MIUI 14** (normal boot fails on `checkpoint_merge`, GPU falls back to CPU readback) | LineageOS 24 / 4.19-vendor lane only |
+| `4.19.325-cip136-st20-LittleSpammyMailman-2026.11-l24 #8` (AnyKernel3 ZIP 2026.11.05) | not re-tested | yes — zero-copy on LineageOS 24; `/data` `dm-6` f2fs; runtime unpacked in 3360 ms | flashed via AERA on packed ramdisk; kernel-only ZIP (no `dtbo`); normal LineageOS 24 boot works |
 | `4.14.357+17-LittleSpammyMailman-2026.8.30-r` (`boot-4.14.img`) | yes (in-tree; stock MIUI 14, verified via AERA WiFi RPC/UI) | yes on **stock MIUI 14 only** via CPU readback (`r26p0`, UK 11.27 matches MIUI userspace); fails on LOS24 vendor (`user 11.31, kernel 11.27`) | stock MIUI 14 lane only; never flash on LOS24 |
 | stock `4.14.186-perf-gd9116d4b45d4` | no in stock image (needs matching modules) | no for LOS24 r32p1 userspace (`r26p0`, UK 11.27); UI/touch/MTP/fastbootd/exFAT/`/data` work with software canvas | reference only; not a release asset |
 
