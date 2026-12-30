@@ -1793,11 +1793,22 @@ writing. `AERA_USE_EXTREME_COMPRESSION := 1` packs the recovery runtime into
 closure (init, recovery, ADB, linker libraries, static BusyBox) in the outer
 gzip ramdisk; early-init unpacks the xz payload with BusyBox (`tar -xJpf`). The
 outer ramdisk stays gzip because the stock 4.14 kernel only has
-`CONFIG_RD_GZIP`. Ramdisk: 53,771,036 -> 43,727,094 bytes (-10,043,942 bytes /
-9.58 MiB). Hardware-verified on packed 4.14 and 4.19 test images; the
-LittleSpammyMailman 4.19.325 AK3 ZIP repacked `boot_a` to 58,066,944 bytes
-(8.62 MiB free), left `dtbo_a` unchanged, and booted AERA (runtime unpacked in
-3360 ms, zero-copy GPU, `/data` `dm-6`) and normal LineageOS 24.
+`CONFIG_RD_GZIP`. Release `aera-selene-52770356540` ramdisk: 53,771,036 ->
+43,869,695 bytes (-9,901,341 bytes / 9.44 MiB); local packed test ramdisk
+43,727,094 bytes (-10,043,942 bytes / 9.58 MiB). Hardware-verified on packed
+4.14 and 4.19 test images and on the CI-built release: `boot.img` (`42279d49…`)
+booted AERA on LineageOS 24 (runtime 4190 ms, zero-copy GPU, `/data`
+`dm-6` f2fs, ADB; normal boot worked); `boot-4.14.img` (`0876f8fb…`) booted
+AERA on `4.14.357+17-LittleSpammyMailman-2026.8.30-r #26` with runtime 2540 ms,
+`/data` and ADB on LineageOS 24 vendor (out of lane; expected GPU DDK mismatch
+`user 11.31, kernel 11.27`). The release ZIP (`15fe1d29…`) installed on-device
+(exit 0, `Finished installing AERA!`), patched `boot_a`/`boot_b`, left `dtbo_a`
+unchanged, and booted AERA (runtime 4180 ms, zero-copy GPU, `/data`, ADB). The
+LittleSpammyMailman 4.19.325 AK3 ZIP on the release `boot.img` repacked
+`boot_a` to `96bcb3e2…`, 58,066,944 bytes (8.62 MiB free; ramdisk 43,730,504),
+left `dtbo_a` unchanged, and booted AERA (runtime 4910 ms, zero-copy GPU,
+`/data` `dm-6` f2fs, ADB); on the local packed test image it repacked `boot_a`
+to `c65a5626…` and normal LineageOS 24 boot also worked.
 
 ### Other verified state and docs corrections
 

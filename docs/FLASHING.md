@@ -25,9 +25,10 @@
 > thing that always gets you out of a bad flash.
 >
 > Current release:
-> [`aera-selene-52547518639`](https://github.com/GlitchedBlue/android_device_xiaomi_selene-AERA/releases/tag/aera-selene-52547518639)
-> — `boot.img` 67,108,864 bytes, sha256 `4975097f977074b0d87f145bc4dbbfd02000ebd3a7450b185b2cf05b228f20a4`;
-> `boot-4.14.img` 67,108,864 bytes, sha256 `ed558f6f3906dc485cdea462cc90135aacb0c4600e8ae26ff7e23251ddec8011`.
+> [`aera-selene-52770356540`](https://github.com/GlitchedBlue/android_device_xiaomi_selene-AERA/releases/tag/aera-selene-52770356540)
+> — `boot.img` 67,108,864 bytes, sha256 `42279d498993c52841c56f1eb8d52879e5ccf837f3edb108be235b84e4efca4d`;
+> `boot-4.14.img` 67,108,864 bytes, sha256 `0876f8fb5be5650790ec4c2f10f4060925491e1e8745a7ea2bcf6d0844fafffe`;
+> `AERA-R1.0-Alpha-Unofficial-selene.zip` 56,611,874 bytes, sha256 `15fe1d29b2e3ebd7688fd5f268fcf3816f3b6c89a00052f6a39a2d77cf253d96`.
 
 ## Before you start
 
@@ -262,22 +263,24 @@ static BusyBox (`tar -xJpf /aera-runtime.tar.xz -C /`). The outer ramdisk stays
 gzip because the stock 4.14 kernel only has `CONFIG_RD_GZIP`, so the xz payload
 is unpacked by userspace, not the kernel.
 
-The ramdisk shrank from 53,771,036 to 43,727,094 bytes (-10,043,942 bytes /
-9.58 MiB). Image content is:
+The published release ramdisk shrank from 53,771,036 to 43,869,695 bytes
+(-9,901,341 bytes / 9.44 MiB); the local packed test ramdisk was 43,727,094
+bytes (-10,043,942 bytes / 9.58 MiB). Image content in release
+`aera-selene-52770356540` is:
 
 | Image | Content | Free in 64 MiB `boot` | Max raw kernel |
 | --- | --- | --- | --- |
-| `boot.img` (4.19) | 56,541,184 bytes (53.92 MiB) | 10.08 MiB | ~21.9 MiB |
-| `boot-4.14.img` (4.14) | 55,228,416 bytes (52.67 MiB) | 11.33 MiB | ~22.1 MiB |
+| `boot.img` (4.19) | 56,682,496 bytes (54.06 MiB) | 9.94 MiB | ~21.75 MiB |
+| `boot-4.14.img` (4.14) | 55,369,728 bytes (52.80 MiB) | 11.20 MiB | ~22.03 MiB |
 
 The released files are padded to 67,108,864 bytes. Adding large files to
 `recovery/root` still grows the outer ramdisk; check the output size before
 flashing a locally built image.
 
 AnyKernel3 repacks work with the packed ramdisk: the tested LittleSpammyMailman
-4.19.325 AK3 ZIP repacked `boot_a` to 58,066,944 bytes (55.38 MiB, 8.62 MiB
-free) and left `dtbo_a` untouched. Unpacking adds about 3.4–4.8 s to recovery
-early boot (`AERA runtime: unpacked successfully in ... ms`).
+4.19.325 AK3 ZIP repacked the release `boot_a` to 58,066,944 bytes (55.38 MiB,
+8.62 MiB free) and left `dtbo_a` untouched. Unpacking adds about 2.5–4.9 s to
+recovery early boot (`AERA runtime: unpacked successfully in ... ms`).
 
 AnyKernel3's `write_boot` also flashes a `dtbo` file from the ZIP if present.
 That overwrites `dtbo_a`; a `dtbo` that does not match your phone's stock

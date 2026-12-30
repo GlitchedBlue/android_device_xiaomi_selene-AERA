@@ -2,7 +2,7 @@
 
 This maps the AERA wiki's **Device bring-up** page
 (<https://aera-recovery.com/wiki/#bringup>) against the Xiaomi Redmi 10
-(`selene`) port at release `aera-selene-52547518639` (AERA 16, `R1.0`,
+(`selene`) port at release `aera-selene-52770356540` (AERA 16, `R1.0`,
 Unofficial/Alpha). The wiki is the checklist; this page records status, the
 evidence behind it, and what is still open. Nothing below is claimed without a
 pointer to evidence or an explicit "not tested" label.
@@ -235,8 +235,8 @@ pointer to evidence or an explicit "not tested" label.
   because `/data/vendor/wifi/wpa/sockets` did not exist until Android had booted
   once. `aera-wlan-up.sh` now waits up to 5 s for `/data` and creates
   `/data/vendor/wifi/wpa/sockets` and `/data/misc/wifi/sockets` (`wifi:wifi`,
-  `0770`) before starting `wpa_supplicant`. The current release carries the
-  fix. `wpa_cli -i wlan0` without `-p` is not AERA's path and may hit a stale
+  `0770`) before starting `wpa_supplicant`. Releases from `52547518639` carry
+  the fix. `wpa_cli -i wlan0` without `-p` is not AERA's path and may hit a stale
   socket from Android's supplicant.
 - **Open release-test matrix** (wiki requires these explicitly):
   - saved-network auto-connect after reboot;

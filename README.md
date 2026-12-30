@@ -38,16 +38,19 @@ The release carries one boot image per verified ROM lane:
   4.19 vendor and its r32p1 userspace rejects the 4.14 kernel's older Mali DDK
   (`user 11.31, kernel 11.27`).
 
-Current release: [`aera-selene-52547518639`](https://github.com/GlitchedBlue/android_device_xiaomi_selene-AERA/releases/tag/aera-selene-52547518639)
-— `boot.img` `67,108,864` bytes, sha256 `4975097f977074b0d87f145bc4dbbfd02000ebd3a7450b185b2cf05b228f20a4`; `boot-4.14.img`
-`67,108,864` bytes, sha256 `ed558f6f3906dc485cdea462cc90135aacb0c4600e8ae26ff7e23251ddec8011`.
+Current release: [`aera-selene-52770356540`](https://github.com/GlitchedBlue/android_device_xiaomi_selene-AERA/releases/tag/aera-selene-52770356540)
+— `boot.img` `67,108,864` bytes, sha256 `42279d498993c52841c56f1eb8d52879e5ccf837f3edb108be235b84e4efca4d`; `boot-4.14.img`
+`67,108,864` bytes, sha256 `0876f8fb5be5650790ec4c2f10f4060925491e1e8745a7ea2bcf6d0844fafffe`;
+`AERA-R1.0-Alpha-Unofficial-selene.zip` `56,611,874` bytes, sha256
+`15fe1d29b2e3ebd7688fd5f268fcf3816f3b6c89a00052f6a39a2d77cf253d96`.
 The community announcement lists these assets as `boot-4.19.img` (release
 asset `boot.img`), `boot-4.14.img`, and `recovery.zip` (release asset
 `AERA-R1.0-Alpha-Unofficial-selene.zip`).
 
-Builds from `a5493b4` (2026-12-30) onward pack the recovery runtime to leave
-headroom for AnyKernel3 kernels (see *Runtime compression and AnyKernel3
-kernels*); the release above predates that change.
+This release ships the runtime compression from `a5493b4` (2026-12-30), which
+leaves headroom for AnyKernel3 kernels (see *Runtime compression and
+AnyKernel3 kernels*). The previous release `aera-selene-52547518639` predates
+it.
 
 | Area | State |
 | --- | --- |
@@ -58,7 +61,7 @@ kernels*); the release above predates that change.
 | Compile | **Works** — GitHub Actions; release `aera-selene-<run id>` |
 | Boot / UI / touch | **Works** — tested on `boot_a` |
 | FBE decryption | **Works** — verified on clean-flashed LineageOS 24 with `boot.img` and on stock MIUI 14 with `boot-4.14.img`; PIN unlock verified on stock MIUI during bring-up |
-| Backup / restore / zip install | **Works** — verified during bring-up; release ZIP install re-verified on LineageOS 24 |
+| Backup / restore / zip install | **Works** — verified during bring-up; release ZIP install re-verified on LineageOS 24 (release `aera-selene-52770356540`) |
 | GPU acceleration | **Works on both 4.19 and 4.14 (Mali-G52 MC2 / HWC2)** — zero-copy on LineageOS 24 with `boot.img` (4.19); CPU-readback fallback on stock MIUI 14 with `boot-4.14.img` (4.14) |
 | MTP | **Works** — FunctionFS (`ffs.mtp`), no kernel `f_mtp` needed |
 | exFAT MicroSD | **Works** — kernel `exfat` driver; `exfat-fuse` is broken on this kernel |
@@ -72,10 +75,10 @@ kernels*); the release above predates that change.
 ### Verified on the device
 
 Verified across the bring-up builds, on the 2026-12-27 boot-only image
-(`52135854078`), on the 2026-12-29 boot-HAL/data fix builds (`52519926371`) and
-on the current release `aera-selene-52547518639`. Unless a date is named, the
-item is prior bring-up evidence and not a fresh re-test of every release
-artifact.
+(`52135854078`), on the 2026-12-29 boot-HAL/data fix builds (`52519926371`),
+on release `aera-selene-52547518639`, and on the current release
+`aera-selene-52770356540`. Unless a date is named, the item is prior bring-up
+evidence and not a fresh re-test of every release artifact.
 
 - **LineageOS 24 (Android 17, SDK 37) with `boot.img` (4.19), 2026-12-29:**
   flashed `boot.img` to `boot_a` and booted Android normally; `adb reboot
@@ -90,7 +93,25 @@ artifact.
   `AERA-R1.0-Alpha-Unofficial-selene.zip` installed on-device with `aera flash`
   (`Finished installing AERA!`, exit 0), patched `boot_a`/`boot_b`, and booted
   AERA with the same kernel, boot HAL and zero-copy GPU.
-- **Runtime compression and AnyKernel3 kernel, 2026-12-30 (`a5493b4`):**
+- **Release `aera-selene-52770356540` (runtime compression), 2026-12-30:**
+  `boot.img` (`42279d49…`) booted AERA on dieD `4.19.325` over LineageOS 24
+  (`AERA runtime: unpacked successfully in 4190 ms`), zero-copy GPU, `/data`
+  `dm-6` f2fs, ADB, stock `dtbo_a`; normal LineageOS 24 boot worked.
+  `boot-4.14.img` (`0876f8fb…`) booted AERA on
+  `4.14.357+17-LittleSpammyMailman-2026.8.30-r #26` with runtime unpacked in
+  2540 ms, `/data` mounted and ADB, plus the expected LineageOS 24 GPU DDK
+  mismatch (`user 11.31, kernel 11.27`); the stock MIUI 14 lane was not
+  re-tested with this exact CI artifact. The release ZIP
+  (`15fe1d29…`) installed on-device with `aera --timeout 300 flash`
+  (`Finished installing AERA!`, exit 0), patched `boot_a`/`boot_b`, left
+  `dtbo_a` stock, and booted AERA (runtime 4180 ms, zero-copy GPU, `/data`,
+  ADB). The LittleSpammyMailman 4.19.325 AK3 ZIP (`c2eae50c…`, kernel only, no
+  `dtbo`) flashed through AERA on the release `boot.img` repacked `boot_a` to
+  `96bcb3e2…` (kernel 13,906,430, ramdisk 43,730,504, recovery_dtbo 278,528,
+  dtb 145,796; 58,066,944 bytes / 55.38 MiB, 8.62 MiB free), left `dtbo_a`
+  unchanged, and booted AERA on `4.19.325-cip136-st20-LittleSpammyMailman-2026.11-l24
+  #8` (runtime 4910 ms, zero-copy GPU, `/data` `dm-6` f2fs, ADB).
+- **Runtime compression local test images, 2026-12-30 (`a5493b4`):**
   packed 4.19 test image (`5095c8c8…`, dieD 4.19.325) booted on LineageOS 24:
   `AERA runtime: unpacked successfully in 4720 ms`, `/data` `dm-6` f2fs 47 GB,
   zero-copy GPU, ADB. Packed 4.14 test image (`8ee2acb4…`) booted on stock
@@ -232,8 +253,8 @@ WPA3-only networks may fail; WPA2-PSK works.
 On the 2026-12-27 boot-only image the connection state was checked with no
 saved networks: calibration completed, `wlan0` registered, `wpa_supplicant` was
 running, the control socket answered `PONG`, and `wpa_cli scan` returned 6 APs.
-On clean-flashed LineageOS 24 with the 4.19 image (release `52519926371` and the
-current release `aera-selene-52547518639`) the same check returned `PONG`,
+On clean-flashed LineageOS 24 with the 4.19 image (releases `52519926371` and
+`aera-selene-52547518639`) the same check returned `PONG`,
 `wpa_state=DISCONNECTED` and scan results after `setprop sys.aera.wlan.up 1`.
 On stock MIUI 14 with `boot-4.14.img` (release `52547518639`) AERA's WiFi
 RPC/UI is the verified path: after bringing `wlan0` up, `aera wifi status`
@@ -383,14 +404,16 @@ ADB, linker libraries, BusyBox) stays directly in the outer ramdisk. The outer
 ramdisk remains gzip because the stock 4.14 kernel only has `CONFIG_RD_GZIP`,
 so the xz payload is unpacked by userspace, not the kernel.
 
-The release ramdisk shrank from 53,771,036 to 43,727,094 bytes
-(-10,043,942 bytes / 9.58 MiB). Image content is 56,541,184 bytes (53.92 MiB,
-10.08 MiB free) for the 4.19 `boot.img` and 55,228,416 bytes (52.67 MiB,
-11.33 MiB free) for the 4.14 `boot-4.14.img`, leaving room for kernels up to
-about 21.9 MiB (4.19) / 22.1 MiB (4.14). The tested LittleSpammyMailman 4.19
-AnyKernel3 ZIP repacked `boot_a` to 58,066,944 bytes (55.38 MiB, 8.62 MiB
-free). Unpacking adds about 3.4–4.8 s to early boot
-(`AERA runtime: unpacked successfully in ... ms`).
+The published release ramdisk shrank from 53,771,036 to 43,869,695 bytes
+(-9,901,341 bytes / 9.44 MiB); the local packed test ramdisk was 43,727,094
+bytes (-10,043,942 bytes / 9.58 MiB). In release `aera-selene-52770356540`,
+image content is 56,682,496 bytes (54.06 MiB, 9.94 MiB free) for the 4.19
+`boot.img` and 55,369,728 bytes (52.80 MiB, 11.20 MiB free) for the 4.14
+`boot-4.14.img`, leaving room for kernels up to about 21.75 MiB (4.19) /
+22.03 MiB (4.14). The tested LittleSpammyMailman 4.19 AnyKernel3 ZIP repacked
+the release `boot_a` to 58,066,944 bytes (55.38 MiB, 8.62 MiB free). Unpacking
+adds about 2.5–4.9 s to early boot (`AERA runtime: unpacked successfully in ...
+ms`).
 
 AnyKernel3 packages that include a `dtbo` file overwrite `dtbo_a`. Only flash
 a package whose `dtbo` matches your phone's stock `dtbo`; otherwise use a
@@ -484,8 +507,8 @@ leaves no new log there. Reproduce failures by eye, or add your own logging.
 This tree uses the **boot-only** GPU path on both kernel lanes (`boot.img`
 4.19 for LineageOS 24 and `boot-4.14.img` 4.14 for stock MIUI 14). The 4.19
 path was verified on 2026-12-27 with run `52135854078` (`bb52160`), and again
-on 2026-12-29 on clean-flashed LineageOS 24 with `boot.img` (release
-`52519926371` and the current release). The recovery process holds `/dev/mali0`
+on 2026-12-29 on clean-flashed LineageOS 24 with `boot.img` (releases
+`52519926371`, `52547518639` and `52770356540`). The recovery process holds `/dev/mali0`
 open with Mali timeline fences, maps the ROM's `libGLES_mali.so` and
 `hwcomposer.mt6768.so`, and reports `Mali HWC2 GPU ready: Mali-G52 MC2; 2
 shared buffers without readback; native fence disabled` plus zero-copy

@@ -123,23 +123,26 @@ easier to spot-check with `md5sum`.
 Builds from `a5493b4` pack most of AERA's recovery runtime into
 `aera-runtime.tar.xz` and unpack it from early-init with the static BusyBox
 (`tar -xJpf`), keeping the outer ramdisk gzip because the stock 4.14 kernel only
-has `CONFIG_RD_GZIP`. That shrinks the ramdisk from 53,771,036 to 43,727,094
-bytes (-10,043,942 bytes / 9.58 MiB) and leaves room for larger kernels in the
-64 MiB boot partition:
+has `CONFIG_RD_GZIP`. In release `aera-selene-52770356540` the ramdisk shrank
+from 53,771,036 to 43,869,695 bytes (-9,901,341 bytes / 9.44 MiB); the local
+packed test ramdisk was 43,727,094 bytes (-10,043,942 bytes / 9.58 MiB). Release
+image content leaves room for larger kernels in the 64 MiB boot partition:
 
-- `boot.img` (4.19) content 56,541,184 bytes (53.92 MiB), 10.08 MiB free,
-  kernel headroom ~21.9 MiB;
-- `boot-4.14.img` (4.14) content 55,228,416 bytes (52.67 MiB), 11.33 MiB
-  free, kernel headroom ~22.1 MiB.
+- `boot.img` (4.19) content 56,682,496 bytes (54.06 MiB), 9.94 MiB free,
+  kernel headroom ~21.75 MiB;
+- `boot-4.14.img` (4.14) content 55,369,728 bytes (52.80 MiB), 11.20 MiB
+  free, kernel headroom ~22.03 MiB.
 
 Measured with an AnyKernel3 repack: the LittleSpammyMailman 4.19.325 AK3 ZIP
 (2026.11.05, kernel only, sha256 `c2eae50c…`) flashed through AERA on the
-packed 4.19 image repacked `boot_a` to 58,066,944 bytes (55.38 MiB, 8.62 MiB
-free; kernel 13,906,430, ramdisk 43,730,223, recovery_dtbo 278,528, dtb
-145,796), left `dtbo_a` unchanged, and booted AERA on
+release `boot.img` repacked `boot_a` to `96bcb3e2…`, 58,066,944 bytes (55.38 MiB,
+8.62 MiB free; kernel 13,906,430, ramdisk 43,730,504, recovery_dtbo 278,528,
+dtb 145,796), left `dtbo_a` unchanged, and booted AERA on
 `4.19.325-cip136-st20-LittleSpammyMailman-2026.11-l24 #8` (runtime unpacked in
-3360 ms, zero-copy GPU on LineageOS 24, `/data` `dm-6` f2fs); normal LineageOS
-24 boot also worked.
+4910 ms, zero-copy GPU on LineageOS 24, `/data` `dm-6` f2fs). The same ZIP on
+the packed 4.19 local test image repacked `boot_a` to `c65a5626…` (ramdisk
+43,730,223, runtime unpacked in 3360 ms) and normal LineageOS 24 boot also
+worked.
 
 AnyKernel3's `write_boot` also flashes a `dtbo` file if the ZIP contains one.
 That overwrites `dtbo_a`; a `dtbo` that does not match the phone's stock `dtbo`
