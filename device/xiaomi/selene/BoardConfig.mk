@@ -162,6 +162,19 @@ BOARD_AVB_RECOVERY_ROLLBACK_INDEX_LOCATION := 1
 TARGET_RECOVERY_FSTAB := $(DEVICE_PATH)/recovery/root/system/etc/recovery.fstab
 TARGET_RECOVERY_PIXEL_FORMAT := RGBX_8888
 
+# Keep the boot image small enough for the 64 MiB boot partition when an
+# AnyKernel3 installer (for example Zyte, kernel ~15.9 MB) repacks the AERA
+# ramdisk around a replacement kernel. The recovery tree's pack_ramdisk.py
+# packs most of the runtime into aera-runtime.tar.xz and unpacks it from
+# early-init with the static BusyBox, while the bootstrap closure (init,
+# recovery, ADB, linker libraries) stays directly in the outer ramdisk.
+# Measured on the release ramdisk: 53,771,036 -> 43,727,094 bytes
+# (-10,043,942 bytes / 9.58 MiB), leaving ~7 MiB free with a 15.9 MB kernel
+# on either lane. The outer ramdisk must stay gzip: the stock 4.14 kernel only
+# has CONFIG_RD_GZIP, so the xz payload is unpacked by userspace, not by the
+# kernel.
+AERA_USE_EXTREME_COMPRESSION := 1
+
 # selene uses MediaTek metadata encryption + FBE v2 (keymaster 4.1 beanpod).
 # The vendor fstab uses fileencryption=...:v2, so TWRP must use the v2
 # fscrypt policy layout.
