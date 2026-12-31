@@ -1,5 +1,5 @@
 diff --git a/hybris/glesv2/glesv2.c b/hybris/glesv2/glesv2.c
-index a0a333a..a363905 100644
+index a0a333a..164bfc9 100644
 --- a/hybris/glesv2/glesv2.c
 +++ b/hybris/glesv2/glesv2.c
 @@ -26,9 +26,12 @@
@@ -15,7 +15,7 @@ index a0a333a..a363905 100644
  
  #include "../egl/ws.h"
  
-@@ -150,7 +153,79 @@ HYBRIS_IMPLEMENT_VOID_FUNCTION1(glesv2, glLineWidth, GLfloat);
+@@ -150,7 +153,73 @@ HYBRIS_IMPLEMENT_VOID_FUNCTION1(glesv2, glLineWidth, GLfloat);
  HYBRIS_IMPLEMENT_VOID_FUNCTION1(glesv2, glLinkProgram, GLuint);
  HYBRIS_IMPLEMENT_VOID_FUNCTION2(glesv2, glPixelStorei, GLenum, GLint);
  HYBRIS_IMPLEMENT_VOID_FUNCTION2(glesv2, glPolygonOffset, GLfloat, GLfloat);
@@ -52,12 +52,6 @@ index a0a333a..a363905 100644
 +    if (value)
 +        return 0;
 +    glGetIntegerv(GL_PACK_SKIP_ROWS, &value);
-+    if (value)
-+        return 0;
-+    glGetIntegerv(GL_PACK_SWAP_BYTES, &value);
-+    if (value)
-+        return 0;
-+    glGetIntegerv(GL_PACK_LSB_FIRST, &value);
 +    if (value)
 +        return 0;
 +    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &value);
