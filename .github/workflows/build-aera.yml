@@ -659,6 +659,9 @@ jobs:
           grep -q 'tryGetService' \
             hardware/interfaces/boot/aidl/client/BootControlClient.cpp \
             || { echo "::error::the bounded BootControlClient wait patch is not in hardware/interfaces"; fail=1; }
+          grep -q 'WPE_SHELL_MEDIA_DISK_CACHE_PATH=/tmp/cache' \
+            bootable/recovery/aeraui/features/browser/jail_main.cpp \
+            || { echo "::error::patch 0006 is not in the browser jail environment"; fail=1; }
           if grep -q 'if (composer_library) dlclose(composer_library);' \
                bootable/recovery/aeraui/core/mali_display.cpp; then
             echo "::error::patch 0001 is not in aeraui/core/mali_display.cpp"

@@ -1,0 +1,14 @@
+diff --git a/aeraui/features/browser/jail_main.cpp b/aeraui/features/browser/jail_main.cpp
+index c6d3db8..b29ab91 100644
+--- a/aeraui/features/browser/jail_main.cpp
++++ b/aeraui/features/browser/jail_main.cpp
+@@ -647,6 +647,9 @@ int main(int argc, char **argv) {
+     const_cast<char *>("GST_PLUGIN_SCANNER=/usr/libexec/gstreamer-1.0/gst-plugin-scanner"),
+     const_cast<char *>("GST_REGISTRY=/tmp/gstreamer-registry.bin"),
+     const_cast<char *>("GST_REGISTRY_REUSE_PLUGIN_SCANNER=no"),
++    // WebKit's downloadbuffer writes buffered media to /var/tmp by default,
++    // which does not exist in the jail. Keep it in the private writable tmpfs.
++    const_cast<char *>("WPE_SHELL_MEDIA_DISK_CACHE_PATH=/tmp/cache"),
+     // The software Cairo tile painter defaults to half the detected cores.
+     // Dodge has six fast cores available in recovery; use all six so complex
+     // pages do not serialize repaint work behind touch input.
