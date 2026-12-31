@@ -143,6 +143,14 @@ if missing:
 print("sysroot ready:", len(found), "GCC runtime files")
 PY
 
+# Alpine's libgcc ships only the versioned shared library; clang still passes
+# -lgcc_s to the linker, so provide the usual development symlink.
+if [ ! -e "$SYSROOT/usr/lib/libgcc_s.so.1" ]; then
+    echo "ERROR: sysroot libgcc_s.so.1 missing" >&2
+    exit 1
+fi
+ln -sf libgcc_s.so.1 "$SYSROOT/usr/lib/libgcc_s.so"
+
 echo "== locating host LLVM tools =="
 LLVM_BIN="$WORK/llvm-bin"
 rm -rf "$LLVM_BIN"
@@ -219,6 +227,17 @@ for rel in required:
     if not os.path.isfile(os.path.join(root, rel)):
         raise SystemExit("bridge runtime is missing " + rel)
 print("bridge runtime: %d ELF files, %.1f KiB" % (files, total / 1024.0))
+needed = set()
+for dirpath, dirnames, filenames in os.walk(root):
+    for name in filenames:
+        path = os.path.join(dirpath, name)
+        if os.path.islink(path):
+            continue
+        out = subprocess.run(["llvm-readelf", "-d", path], capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            if "(NEEDED)" in line:
+                needed.add(line.split("[", 1)[1].split("]", 1)[0])
+print("bridge NEEDED libraries:", ", ".join(sorted(needed)) or "(none)")
 for path in sorted(os.listdir(os.path.join(root, "libhybris"))):
     print("  libhybris/" + path)
 for path in sorted(os.listdir(os.path.join(root, "libhybris/linker"))):
