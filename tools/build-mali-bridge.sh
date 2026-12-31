@@ -27,7 +27,7 @@ HEADERS_REPO="https://github.com/Halium/android-headers.git"
 HEADERS_SHA="00543b4ff3f56a9f96be336df276365aef46f8a2"
 ALPINE_VERSION="v3.22"
 ALPINE_ARCH="aarch64"
-ALPINE_PACKAGES="musl musl-dev libgcc gcc libstdc++ libstdc++-dev"
+ALPINE_PACKAGES="musl musl-dev linux-headers libgcc gcc libstdc++ libstdc++-dev"
 
 rm -rf "$OUT/runtime" "$OUT/build" "$OUT/toolchain" "$OUT/provenance.json"
 
