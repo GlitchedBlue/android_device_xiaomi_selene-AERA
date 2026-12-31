@@ -175,8 +175,12 @@ if ! python3 "$BROWSER_SRC/build.py" \
     --llvm-bin "$LLVM_BIN" \
     "$OUT"; then
     if [ -f "$OUT/build/config.log" ]; then
-        echo "--- config.log tail ---"
-        tail -n 160 "$OUT/build/config.log"
+        echo "--- config.log error context ---"
+        grep -n -B 8 -A 40 -E "error:|cannot find|failed|No such file|not found" "$OUT/build/config.log" | head -n 140 || true
+        echo "--- cc wrapper ---"
+        cat "$OUT/toolchain/cc" || true
+        echo "--- config.log head ---"
+        head -n 80 "$OUT/build/config.log"
     fi
     exit 1
 fi
