@@ -63,7 +63,8 @@ echo "== applying libhybris patches =="
 MUSL_PATCH="$BROWSER_SRC/libhybris-musl.patch"
 HOOKS_PATCH="$SCRIPT_DIR/libhybris-hooks.patch"
 RELR_PATCH="$SCRIPT_DIR/libhybris-relr.patch"
-for patch in "$MUSL_PATCH" "$HOOKS_PATCH" "$RELR_PATCH"; do
+READBACK_PATCH="$SCRIPT_DIR/libhybris-readback.patch"
+for patch in "$MUSL_PATCH" "$HOOKS_PATCH" "$RELR_PATCH" "$READBACK_PATCH"; do
     test -f "$patch" || { echo "ERROR: missing $patch" >&2; exit 1; }
 done
 
@@ -87,6 +88,13 @@ git -C "$HYBRIS_SRC" apply "$HOOKS_PATCH"
 # libc++.so) unrelocated, so add support before building the bridge.
 git -C "$HYBRIS_SRC" apply --check "$RELR_PATCH"
 git -C "$HYBRIS_SRC" apply "$RELR_PATCH"
+
+# WebKit's WPE SHM render target reads its RGBA8 framebuffer back as
+# GL_BGRA/GL_UNSIGNED_BYTE, which is a slow conversion in Mali. Request the
+# driver's preferred native RGBA format and swap red/blue with NEON when the
+# pixel pack state is compatible.
+git -C "$HYBRIS_SRC" apply --check "$READBACK_PATCH"
+git -C "$HYBRIS_SRC" apply "$READBACK_PATCH"
 
 echo "== building ARM64 Alpine musl sysroot ($ALPINE_VERSION) =="
 SYSROOT="$WORK/sysroot"
@@ -259,6 +267,9 @@ for rel in required:
 linker = open(os.path.join(root, "libhybris/linker/libo.z.so"), "rb").read()
 if b"RELR bitmap without a preceding address" not in linker:
     raise SystemExit("libhybris linker is missing the RELR relocation patch")
+glesv2 = open(os.path.join(root, "libGLESv2.so"), "rb").read()
+if b"aera-readback" not in glesv2:
+    raise SystemExit("libGLESv2 is missing the native RGBA readback optimization")
 common = open(os.path.join(root, "libhybris-common.so"), "rb").read()
 for symbol in (
     b"__fwrite_chk",

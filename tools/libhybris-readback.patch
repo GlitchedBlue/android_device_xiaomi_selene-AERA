@@ -1,0 +1,98 @@
+diff --git a/hybris/glesv2/glesv2.c b/hybris/glesv2/glesv2.c
+index a0a333a..a363905 100644
+--- a/hybris/glesv2/glesv2.c
++++ b/hybris/glesv2/glesv2.c
+@@ -26,9 +26,12 @@
+ 
+ #include <dlfcn.h>
+ #include <stddef.h>
++#include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ 
+ #include <hybris/common/binding.h>
++#include "aera_readback.h"
+ 
+ #include "../egl/ws.h"
+ 
+@@ -150,7 +153,79 @@ HYBRIS_IMPLEMENT_VOID_FUNCTION1(glesv2, glLineWidth, GLfloat);
+ HYBRIS_IMPLEMENT_VOID_FUNCTION1(glesv2, glLinkProgram, GLuint);
+ HYBRIS_IMPLEMENT_VOID_FUNCTION2(glesv2, glPixelStorei, GLenum, GLint);
+ HYBRIS_IMPLEMENT_VOID_FUNCTION2(glesv2, glPolygonOffset, GLfloat, GLfloat);
+-HYBRIS_IMPLEMENT_VOID_FUNCTION7(glesv2, glReadPixels, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *);
++/*
++ * WebKit's WPE SHM render target reads its RGBA8 framebuffer back as
++ * GL_BGRA/GL_UNSIGNED_BYTE. On Mali that format conversion is dramatically
++ * slower than the driver's preferred native readback, so read GL_RGBA and
++ * swap red/blue with NEON when the pixel pack state is compatible. PBOs,
++ * non-default pack state and other formats keep the driver path.
++ */
++static int aera_readback_es3(void)
++{
++    static int es3 = -1;
++    if (es3 < 0) {
++        const GLubyte *version = glGetString(GL_VERSION);
++        es3 = version && strstr((const char *) version, "OpenGL ES 3") != NULL;
++    }
++    return es3;
++}
++
++static int aera_readback_compatible(void)
++{
++    GLint value = 0;
++    glGetIntegerv(GL_PACK_ALIGNMENT, &value);
++    if (value != 4)
++        return 0;
++    if (!aera_readback_es3())
++        return 1;
++    glGetIntegerv(GL_PACK_ROW_LENGTH, &value);
++    if (value)
++        return 0;
++    glGetIntegerv(GL_PACK_SKIP_PIXELS, &value);
++    if (value)
++        return 0;
++    glGetIntegerv(GL_PACK_SKIP_ROWS, &value);
++    if (value)
++        return 0;
++    glGetIntegerv(GL_PACK_SWAP_BYTES, &value);
++    if (value)
++        return 0;
++    glGetIntegerv(GL_PACK_LSB_FIRST, &value);
++    if (value)
++        return 0;
++    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &value);
++    if (value)
++        return 0;
++    GLint format = 0, type = 0;
++    glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &format);
++    glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE, &type);
++    return format == GL_RGBA && type == GL_UNSIGNED_BYTE;
++}
++
++void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels)
++{
++    static void (*f)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *) FP_ATTRIB = NULL;
++    static int logged = 0;
++    HYBRIS_DLSYSM(glesv2, &f, "glReadPixels");
++#ifndef GL_BGRA
++#define GL_BGRA 0x80E1
++#endif
++    if (format == GL_BGRA && type == GL_UNSIGNED_BYTE && pixels && width > 0 && height > 0 &&
++        aera_readback_compatible()) {
++        if (!logged) {
++            logged = 1;
++            fprintf(stderr, "aera-readback: native RGBA readback %dx%d\n", width, height);
++        }
++        f(x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
++        aera_bgra_from_rgba((uint8_t *) pixels, (size_t) width, (size_t) height, (size_t) width * 4);
++        return;
++    }
++    if (format == GL_BGRA && type == GL_UNSIGNED_BYTE && !logged) {
++        logged = 1;
++        fprintf(stderr, "aera-readback: driver BGRA fallback %dx%d\n", width, height);
++    }
++    f(x, y, width, height, format, type, pixels);
++}
+ HYBRIS_IMPLEMENT_VOID_FUNCTION0(glesv2, glReleaseShaderCompiler);
+ HYBRIS_IMPLEMENT_VOID_FUNCTION4(glesv2, glRenderbufferStorage, GLenum, GLenum, GLsizei, GLsizei);
+ HYBRIS_IMPLEMENT_VOID_FUNCTION2(glesv2, glSampleCoverage, GLfloat, GLboolean);
