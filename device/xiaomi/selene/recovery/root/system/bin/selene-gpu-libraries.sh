@@ -239,3 +239,114 @@ else
     exit 1
 fi
 chmod 0644 /gpu/lib64/hw/gralloc.mt6768.so
+
+# ---------------------------------------------------------------------------
+# Browser Mali library directory
+# ---------------------------------------------------------------------------
+# The browser jail validates /gpu/browser-lib64 strictly: every parent and the
+# directory itself must be root-owned and not group/other writable, and every
+# entry must be a regular root-owned file with no group/other write permission.
+# Symlinks (including the absolute symlinks in ROM vendor lib64) and
+# subdirectories are rejected, so stage the full DT_NEEDED closure as flat real
+# copies. The closure is computed from the mounted ROM rather than hard-coded so
+# both the LineageOS 24 and stock MIUI 14 vendor stacks are handled.
+resolve_browser_library() {
+    entry=$1
+    n=0
+    while [ "$n" -lt 8 ]; do
+        if [ -f "$entry" ] && [ ! -L "$entry" ]; then
+            echo "$entry"
+            return 0
+        fi
+        [ -L "$entry" ] || return 1
+        target=$(readlink "$entry" 2>/dev/null)
+        case "$target" in
+            /vendor/*) entry="$VENDOR/${target#/vendor/}" ;;
+            /system/*) entry="$SYSTEM/${target#/system/}" ;;
+            /*) return 1 ;;
+            *) entry="$(dirname "$entry")/$target" ;;
+        esac
+        n=$((n + 1))
+    done
+    return 1
+}
+
+find_browser_library() {
+    want=$1
+    case "$want" in
+        libc.so|libm.so|libdl.so|libdl_android.so)
+            p=""
+            if p=$(resolve_browser_library "$SYSTEM/lib64/bootstrap/$want"); then
+                echo "$p"
+                return 0
+            fi
+            ;;
+        ld-android.so|libc++.so)
+            p=""
+            if p=$(resolve_browser_library "$SYSTEM/lib64/$want"); then
+                echo "$p"
+                return 0
+            fi
+            ;;
+    esac
+    for dir in "$VENDOR/lib64" "$VENDOR/lib64/egl" "$VENDOR/lib64/hw" \
+               "$VENDOR/lib64/mt6768" "$SYSTEM/lib64" "$SYSTEM/lib64/hw" \
+               "$SYSTEM/lib64/bootstrap"; do
+        if p=$(resolve_browser_library "$dir/$want"); then
+            echo "$p"
+            return 0
+        fi
+    done
+    return 1
+}
+
+browser_dir=/gpu/browser-lib64
+rm -rf "$browser_dir"
+mkdir -p "$browser_dir"
+chmod 0755 "$browser_dir"
+
+browser_seen=/tmp/aera-browser-lib-seen.$$
+: > "$browser_seen"
+browser_missing=0
+if browser_mali=$(resolve_browser_library "$VENDOR/lib64/egl/libGLES_mali.so"); then
+    printf '%s\n' libGLES_mali.so >> "$browser_seen"
+    cp -f "$browser_mali" "$browser_dir/libGLES_mali.so"
+    chmod 0644 "$browser_dir/libGLES_mali.so"
+    browser_total=$(wc -l < "$browser_seen")
+    browser_i=1
+    while [ "$browser_i" -le "$browser_total" ]; do
+        browser_name=$(sed -n "${browser_i}p" "$browser_seen")
+        browser_file="$browser_dir/$browser_name"
+        browser_deps=$(readelf -d "$browser_file" 2>/dev/null |
+            sed -n 's/.*Shared library: \[\(.*\)\].*/\1/p')
+        for browser_dep in $browser_deps; do
+            case "$browser_dep" in
+                */*|..|.)
+                    echo "browser Mali dependency with unsafe name: $browser_dep (needed by $browser_name)" >&2
+                    browser_missing=1
+                    continue
+                    ;;
+            esac
+            if grep -qxF "$browser_dep" "$browser_seen"; then
+                continue
+            fi
+            if browser_src=$(find_browser_library "$browser_dep"); then
+                printf '%s\n' "$browser_dep" >> "$browser_seen"
+                cp -f "$browser_src" "$browser_dir/$browser_dep"
+                chmod 0644 "$browser_dir/$browser_dep"
+            else
+                echo "browser Mali library missing: $browser_dep (needed by $browser_name)" >&2
+                browser_missing=1
+            fi
+        done
+        browser_total=$(wc -l < "$browser_seen")
+        browser_i=$((browser_i + 1))
+    done
+else
+    echo "browser Mali driver not found: $VENDOR/lib64/egl/libGLES_mali.so" >&2
+    browser_missing=1
+fi
+cp -f "$browser_seen" /tmp/aera-browser-lib-list.txt 2>/dev/null || true
+echo "browser libs: $(ls "$browser_dir" 2>/dev/null | wc -l) in $browser_dir"
+rm -f "$browser_seen"
+[ "$browser_missing" = 0 ]

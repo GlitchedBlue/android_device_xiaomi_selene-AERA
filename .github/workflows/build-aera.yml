@@ -363,7 +363,7 @@ jobs:
                   lib32ncurses5-dev x11proto-core-dev libx11-dev lib32z1-dev \
                   libgl1-mesa-dev libxml2-utils xsltproc unzip fontconfig \
                   python3 python-is-python3 rsync lz4 bc ccache imagemagick libssl-dev \
-                  cpio xz-utils"
+                  cpio xz-utils autoconf automake libtool pkg-config clang lld llvm"
           AVAILABLE=""
           for pkg in $WANTED; do
             if apt-cache show "$pkg" >/dev/null 2>&1; then
@@ -534,6 +534,38 @@ jobs:
         with:
           path: src
           fetch-depth: 1
+
+      # Build apkreader's offscreen Mali EGL bridge (libhybris) for the signed
+      # musl-based browser runtime. It is pinned in tools/build-mali-bridge.sh
+      # and staged into the device tree below so the main build packs it into
+      # the recovery ramdisk at /sbin/aera-browser-mali.
+      - name: Build browser Mali EGL bridge
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          src="${GITHUB_WORKSPACE}/src"
+          out="${GITHUB_WORKSPACE}/out/mali-bridge"
+          grep -q 'ro.aera.browser.mali_libraries=/gpu/browser-lib64' "${src}/${DEVICE_PATH}/device.mk" \
+            || { echo "::error::device.mk is missing ro.aera.browser.mali_libraries=/gpu/browser-lib64"; exit 1; }
+          grep -q 'ro.aera.browser.android_sdk=' "${src}/${DEVICE_PATH}/device.mk" \
+            || { echo "::error::device.mk is missing ro.aera.browser.android_sdk"; exit 1; }
+          grep -q 'ro.aera.browser.mali_bridge=/sbin/aera-browser-mali' "${src}/${DEVICE_PATH}/device.mk" \
+            || { echo "::error::device.mk is missing ro.aera.browser.mali_bridge=/sbin/aera-browser-mali"; exit 1; }
+          bash "${src}/tools/build-mali-bridge.sh" "${out}"
+          bridge="${out}/runtime/usr/lib/mali"
+          test -f "${bridge}/libhybris/libeglplatform_offscreen.z.so"
+          test -f "${bridge}/libhybris/linker/libo.z.so"
+          test -f "${bridge}/libEGL.so.1"
+          test -f "${bridge}/libGLESv2.so.2"
+          mkdir -p "${src}/${DEVICE_PATH}/recovery/root/sbin"
+          rm -rf "${src}/${DEVICE_PATH}/recovery/root/sbin/aera-browser-mali"
+          cp -a "${bridge}" "${src}/${DEVICE_PATH}/recovery/root/sbin/aera-browser-mali"
+          bridge_staged="${src}/${DEVICE_PATH}/recovery/root/sbin/aera-browser-mali"
+          find "${bridge_staged}" -type d -exec chmod 0755 {} +
+          find "${bridge_staged}" -type f -exec chmod 0644 {} +
+          echo "browser Mali bridge staged: $(find "${bridge_staged}" -type f | wc -l) files"
+          find "${bridge_staged}" -maxdepth 3 -printf '%M %s %P -> %l\n' | sort | head -n 80
 
       - name: Add the device tree
         run: |
@@ -1154,6 +1186,27 @@ jobs:
               echo "gralloc shim staged at: ${GRALLOC_IN_ROOT}"
             fi
 
+            # The signed browser runtime is musl-based and needs the offscreen
+            # libhybris EGL bridge inside the ramdisk. A missing bridge would
+            # leave the browser jail with no EGL provider once the Mali
+            # properties are set.
+            BRIDGE_IN_ROOT=$(find "out/target/product/${DEVICE}" \
+              -path '*recovery/root/sbin/aera-browser-mali' -type d -print -quit 2>/dev/null)
+            if [ -z "${BRIDGE_IN_ROOT}" ]; then
+              echo "::error::aera-browser-mali is missing from the staged recovery root"
+              FAIL=1
+            elif [ ! -f "${BRIDGE_IN_ROOT}/libhybris/libeglplatform_offscreen.z.so" ] \
+                || [ ! -f "${BRIDGE_IN_ROOT}/libhybris/linker/libo.z.so" ] \
+                || [ ! -f "${BRIDGE_IN_ROOT}/libEGL.so.1" ] \
+                || [ ! -f "${BRIDGE_IN_ROOT}/libGLESv2.so.2" ]; then
+              echo "::error::staged aera-browser-mali is missing required bridge files"
+              find "${BRIDGE_IN_ROOT}" -maxdepth 3 -printf '%M %s %P -> %l\n' 2>/dev/null | sort | head -n 80 || true
+              FAIL=1
+            else
+              echo "browser Mali bridge staged at: ${BRIDGE_IN_ROOT}"
+              find "${BRIDGE_IN_ROOT}" -maxdepth 3 -printf '%M %s %P -> %l\n' | sort | head -n 80
+            fi
+
             # The preload must be scoped to the boot HAL and point at /sbin.
             # A global export, or a /system path, breaks zip installers.
             BOOTRC_IN_ROOT=$(find "out/target/product/${DEVICE}" \
@@ -1222,11 +1275,12 @@ jobs:
             done
             LIBS_IN_ROOT=$(find "out/target/product/${DEVICE}" \
               -path '*recovery/root/system/bin/selene-gpu-libraries.sh' -print -quit 2>/dev/null)
-            if [ -z "${LIBS_IN_ROOT}" ] || ! grep -q 'android.hardware.boot@1.0-impl-1.2-mtkimpl.so' "${LIBS_IN_ROOT}"; then
-              echo "::error::selene-gpu-libraries.sh does not expose the boot HAL impl under /vendor/lib64/hw"
+            if [ -z "${LIBS_IN_ROOT}" ] || ! grep -q 'android.hardware.boot@1.0-impl-1.2-mtkimpl.so' "${LIBS_IN_ROOT}" \
+                || ! grep -q 'browser-lib64' "${LIBS_IN_ROOT}"; then
+              echo "::error::selene-gpu-libraries.sh is missing the boot HAL impl exposure or browser-lib64 staging"
               FAIL=1
             else
-              echo "boot HAL impl exposure staged: ${LIBS_IN_ROOT}"
+              echo "boot HAL impl and browser library staging staged: ${LIBS_IN_ROOT}"
             fi
           fi
 

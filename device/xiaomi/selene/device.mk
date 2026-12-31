@@ -115,6 +115,25 @@ PRODUCT_DEFAULT_PROPERTY_OVERRIDES += \
     ro.aera.gpu.mali_permitted_paths=/gpu:/gpu/stock-vendor:/gpu/stock-system:/gpu-rescue:/vendor \
     ro.aera.gpu.hwc_acquire_fence_ownership=composer
 
+# ---------------------------------------------------------------------------
+# Browser Mali backend (offscreen EGL bridge)
+# ---------------------------------------------------------------------------
+# The browser jail uses the same phone's Mali driver through a flat, root-owned
+# directory of real library files (/gpu/browser-lib64), staged at boot by
+# selene-gpu-libraries.sh from the mounted ROM's graphics closure. The signed
+# browser runtime is musl-based; CI builds apkreader's pinned offscreen EGL
+# bridge into the ramdisk at /sbin/aera-browser-mali. The jail validates every
+# directory component and library file before bind-mounting them, so no
+# symlinks or subdirectories may appear under /gpu/browser-lib64.
+#
+# android_sdk is the API level libhybris uses for its Android 13 compatibility
+# hooks; the selene vendor blobs are Android 13 (SDK 33), and the jail accepts
+# 21..35.
+PRODUCT_DEFAULT_PROPERTY_OVERRIDES += \
+    ro.aera.browser.mali_libraries=/gpu/browser-lib64 \
+    ro.aera.browser.android_sdk=33 \
+    ro.aera.browser.mali_bridge=/sbin/aera-browser-mali
+
 # MTK's composer keeps the acquire fence fd that setClientTarget() is given
 # instead of dup()ing it: HWCMediator::displaySetClientTarget passes it straight
 # to HWCBuffer::setAcquireFenceFd, which closes the *previous* fd and stores the
