@@ -168,12 +168,18 @@ done
 export PATH="$LLVM_BIN:$PATH"
 
 echo "== building offscreen Mali EGL bridge =="
-python3 "$BROWSER_SRC/build.py" \
+if ! python3 "$BROWSER_SRC/build.py" \
     --source "$HYBRIS_SRC" \
     --android-headers "$HEADERS_SRC" \
     --sysroot "$SYSROOT" \
     --llvm-bin "$LLVM_BIN" \
-    "$OUT"
+    "$OUT"; then
+    if [ -f "$OUT/build/config.log" ]; then
+        echo "--- config.log tail ---"
+        tail -n 160 "$OUT/build/config.log"
+    fi
+    exit 1
+fi
 
 echo "== verifying staged bridge =="
 python3 - "$OUT/runtime/usr/lib/mali" <<'PY'
