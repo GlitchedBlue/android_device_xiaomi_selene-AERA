@@ -1,0 +1,38 @@
+name: Test Mali browser bridge build
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tools/build-mali-bridge.sh'
+      - 'tools/fetch-github-dir.py'
+      - '.github/workflows/mali-bridge-test.yml'
+
+jobs:
+  bridge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Install bridge build dependencies
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            autoconf automake libtool pkg-config make git curl ca-certificates \
+            python3 clang lld llvm xz-utils
+      - name: Build bridge
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bash tools/build-mali-bridge.sh "$GITHUB_WORKSPACE/out"
+          find "$GITHUB_WORKSPACE/out" -maxdepth 6 -printf '%M %s %p -> %l\n' | sort
+      - name: Upload bridge runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: mali-bridge-${{ github.run_id }}
+          path: ${{ github.workspace }}/out
+          if-no-files-found: error
+          retention-days: 7
