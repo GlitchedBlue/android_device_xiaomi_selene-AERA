@@ -1,5 +1,5 @@
 diff --git a/hybris/common/hooks.c b/hybris/common/hooks.c
-index 22423f1..0d8bd28 100644
+index 22423f1..bbe7ff8 100644
 --- a/hybris/common/hooks.c
 +++ b/hybris/common/hooks.c
 @@ -67,6 +67,28 @@
@@ -86,8 +86,8 @@ index 22423f1..0d8bd28 100644
 +struct _hybris_bionic_sigaction {
 +    int sa_flags;
 +    union {
-+        void (*sa_handler)(int);
-+        void (*sa_sigaction)(int, siginfo_t *, void *);
++        void (*handler)(int);
++        void (*sig_action)(int, siginfo_t *, void *);
 +    } sa_u;
 +    uint64_t sa_mask;
 +    void (*sa_restorer)(void);
@@ -109,7 +109,7 @@ index 22423f1..0d8bd28 100644
 +    memset(&kact, 0, sizeof(kact));
 +    memset(&koact, 0, sizeof(koact));
 +    if (act) {
-+        kact.handler = (void *)act->sa_u.sa_handler;
++        kact.handler = (void *)act->sa_u.handler;
 +        kact.flags = (unsigned int)act->sa_flags;
 +        kact.restorer = NULL;
 +        kact.mask = act->sa_mask;
@@ -121,7 +121,7 @@ index 22423f1..0d8bd28 100644
 +
 +    if (oact) {
 +        oact->sa_flags = (int)koact.flags;
-+        oact->sa_u.sa_handler = (void (*)(int))koact.handler;
++        oact->sa_u.handler = (void (*)(int))koact.handler;
 +        oact->sa_mask = koact.mask;
 +        oact->sa_restorer = koact.restorer;
 +    }
