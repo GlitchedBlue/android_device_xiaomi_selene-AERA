@@ -56,17 +56,37 @@ checkout_pinned() {
 checkout_pinned "$HYBRIS_REPO" "$HYBRIS_SHA" "$HYBRIS_SRC"
 checkout_pinned "$HEADERS_REPO" "$HEADERS_SHA" "$HEADERS_SRC"
 
+python3 "$SCRIPT_DIR/fetch-github-dir.py" \
+    "$BROWSER_REPO" "$BROWSER_SHA" source/hybris "$BROWSER_SRC"
+
+echo "== applying libhybris patches =="
+MUSL_PATCH="$BROWSER_SRC/libhybris-musl.patch"
+HOOKS_PATCH="$SCRIPT_DIR/libhybris-hooks.patch"
+RELR_PATCH="$SCRIPT_DIR/libhybris-relr.patch"
+for patch in "$MUSL_PATCH" "$HOOKS_PATCH" "$RELR_PATCH"; do
+    test -f "$patch" || { echo "ERROR: missing $patch" >&2; exit 1; }
+done
+
+# build.py also applies the musl patch when it is not yet present; apply it
+# here first so the bionic libc compatibility hooks can build on top of it.
+if git -C "$HYBRIS_SRC" apply --check "$MUSL_PATCH"; then
+    git -C "$HYBRIS_SRC" apply "$MUSL_PATCH"
+elif ! git -C "$HYBRIS_SRC" apply --reverse --check "$MUSL_PATCH"; then
+    echo "ERROR: libhybris-musl.patch does not apply cleanly" >&2
+    exit 1
+fi
+
+# Bionic libc imports from Android libraries must not execute bionic TLS code
+# under musl; map the safe ones to musl and provide shims for the rest.
+git -C "$HYBRIS_SRC" apply --check "$HOOKS_PATCH"
+git -C "$HYBRIS_SRC" apply "$HOOKS_PATCH"
+
 # Android 16/17 system and vendor libraries compact R_*_RELATIVE
 # relocations into DT_RELR/DT_ANDROID_RELR. The pinned libhybris predates
 # RELR and otherwise leaves pointers (including DT_INIT_ARRAY entries in
 # libc++.so) unrelocated, so add support before building the bridge.
-RELR_PATCH="$SCRIPT_DIR/libhybris-relr.patch"
-test -f "$RELR_PATCH" || { echo "ERROR: missing $RELR_PATCH" >&2; exit 1; }
 git -C "$HYBRIS_SRC" apply --check "$RELR_PATCH"
 git -C "$HYBRIS_SRC" apply "$RELR_PATCH"
-
-python3 "$SCRIPT_DIR/fetch-github-dir.py" \
-    "$BROWSER_REPO" "$BROWSER_SHA" source/hybris "$BROWSER_SRC"
 
 echo "== building ARM64 Alpine musl sysroot ($ALPINE_VERSION) =="
 SYSROOT="$WORK/sysroot"
@@ -239,6 +259,19 @@ for rel in required:
 linker = open(os.path.join(root, "libhybris/linker/libo.z.so"), "rb").read()
 if b"RELR bitmap without a preceding address" not in linker:
     raise SystemExit("libhybris linker is missing the RELR relocation patch")
+common = open(os.path.join(root, "libhybris-common.so"), "rb").read()
+for symbol in (
+    b"__fwrite_chk",
+    b"__cmsg_nxthdr",
+    b"__system_property_read_callback",
+    b"__cxa_thread_atexit_impl",
+    b"__register_atfork",
+    b"sem_timedwait",
+    b"sigaction",
+):
+    if symbol not in common:
+        raise SystemExit("libhybris-common is missing the musl bionic shim for " +
+                         symbol.decode())
 print("bridge runtime: %d ELF files, %.1f KiB" % (files, total / 1024.0))
 needed = set()
 for dirpath, dirnames, filenames in os.walk(root):

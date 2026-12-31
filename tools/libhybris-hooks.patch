@@ -1,0 +1,1255 @@
+diff --git a/hybris/common/hooks.c b/hybris/common/hooks.c
+index 22423f1..0d8bd28 100644
+--- a/hybris/common/hooks.c
++++ b/hybris/common/hooks.c
+@@ -67,6 +67,28 @@
+ #include <sys/prctl.h>
+ #include <sys/uio.h>
+ 
++#include <sys/socket.h>
++#include <sys/epoll.h>
++#include <sys/eventfd.h>
++#include <sys/resource.h>
++#include <sys/statvfs.h>
++#include <sys/statfs.h>
++#include <sys/wait.h>
++#include <sys/utsname.h>
++#include <sys/sendfile.h>
++#include <sys/select.h>
++#include <sys/ptrace.h>
++#include <sys/ioctl.h>
++#include <poll.h>
++#include <ftw.h>
++#include <fnmatch.h>
++#include <arpa/inet.h>
++#include <wctype.h>
++#include <time.h>
++#include <math.h>
++#include <stdint.h>
++#include <inttypes.h>
++
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+ #include <libgen.h>
+@@ -2434,6 +2456,11 @@ extern void __cxa_finalize(void * d);
+ extern int __cxa_thread_atexit(void (*dtor)(void *), void *obj,
+                                void *dso_symbol);
+ 
++#ifndef __GLIBC__
++extern void __stack_chk_fail(void);
++static int _hybris_musl_thread_atexit_impl(void (*dtor)(void *), void *obj, void *dso_symbol);
++#endif
++
+ struct open_redirect {
+     const char *from;
+     const char *to;
+@@ -2667,7 +2694,7 @@ static int _hybris_hook___cxa_thread_atexit(void (*dtor)(void *), void *obj,
+         return ret;
+     }
+ #else
+-    if ((ret = __cxa_thread_atexit(__dtor_wrapper, wrapped, (void *)&__dso_handle)) != 0) {
++    if ((ret = _hybris_musl_thread_atexit_impl(__dtor_wrapper, wrapped, (void *)&__dso_handle)) != 0) {
+         free(wrapped);
+         return ret;
+     }
+@@ -3359,6 +3386,960 @@ static void *_hybris_hook___emutls_get_address(__emutls_control *control) {
+     return ptr;
+ }
+ 
++#ifndef __GLIBC__
++/*
++ * Android 17 (SDK >= 27) bionic libc compatibility for the musl host.
++ *
++ * Bionic libraries expect the bionic TLS layout and several bionic-specific
++ * struct layouts and helpers.  Direct calls into the Android libc.so would
++ * fault on bionic TLS accesses, so these symbols are resolved to the musl
++ * equivalents or to the shims below.
++ */
++
++#ifndef FUTEX_PRIVATE_FLAG
++#define FUTEX_PRIVATE_FLAG 128
++#endif
++#ifndef FUTEX_WAIT_BITSET
++#define FUTEX_WAIT_BITSET 9
++#endif
++
++static void _hybris_fortify_fail(const char *func, const char *reason)
++{
++    fprintf(stderr, "hybris: %s: %s\n", func, reason);
++    abort();
++}
++
++/* ------------------------------------------------------------------ */
++/* Signals: bionic uses a 32-byte struct sigaction and a 64-bit mask.  */
++/* ------------------------------------------------------------------ */
++
++struct _hybris_bionic_sigaction {
++    int sa_flags;
++    union {
++        void (*sa_handler)(int);
++        void (*sa_sigaction)(int, siginfo_t *, void *);
++    } sa_u;
++    uint64_t sa_mask;
++    void (*sa_restorer)(void);
++};
++
++struct _hybris_kernel_sigaction {
++    void *handler;
++    unsigned long flags;
++    void (*restorer)(void);
++    uint64_t mask;
++};
++
++static int _hybris_hook_sigaction(int sig, const struct _hybris_bionic_sigaction *act,
++                                  struct _hybris_bionic_sigaction *oact)
++{
++    struct _hybris_kernel_sigaction kact;
++    struct _hybris_kernel_sigaction koact;
++
++    memset(&kact, 0, sizeof(kact));
++    memset(&koact, 0, sizeof(koact));
++    if (act) {
++        kact.handler = (void *)act->sa_u.sa_handler;
++        kact.flags = (unsigned int)act->sa_flags;
++        kact.restorer = NULL;
++        kact.mask = act->sa_mask;
++    }
++
++    if (syscall(SYS_rt_sigaction, sig, act ? &kact : NULL,
++                oact ? &koact : NULL, (size_t)8) != 0)
++        return -1;
++
++    if (oact) {
++        oact->sa_flags = (int)koact.flags;
++        oact->sa_u.sa_handler = (void (*)(int))koact.handler;
++        oact->sa_mask = koact.mask;
++        oact->sa_restorer = koact.restorer;
++    }
++    return 0;
++}
++
++static int _hybris_hook_sigemptyset(uint64_t *set)
++{
++    if (!set) {
++        errno = EINVAL;
++        return -1;
++    }
++    *set = 0;
++    return 0;
++}
++
++static int _hybris_hook_sigfillset(uint64_t *set)
++{
++    if (!set) {
++        errno = EINVAL;
++        return -1;
++    }
++    *set = ~(uint64_t)0;
++    return 0;
++}
++
++static int _hybris_hook_sigaddset(uint64_t *set, int sig)
++{
++    if (!set || sig < 1 || sig > 64) {
++        errno = EINVAL;
++        return -1;
++    }
++    *set |= (uint64_t)1 << (sig - 1);
++    return 0;
++}
++
++static int _hybris_hook_sigdelset(uint64_t *set, int sig)
++{
++    if (!set || sig < 1 || sig > 64) {
++        errno = EINVAL;
++        return -1;
++    }
++    *set &= ~((uint64_t)1 << (sig - 1));
++    return 0;
++}
++
++static int _hybris_hook_sigismember(const uint64_t *set, int sig)
++{
++    if (!set || sig < 1 || sig > 64) {
++        errno = EINVAL;
++        return -1;
++    }
++    return (int)((*set >> (sig - 1)) & 1);
++}
++
++static int _hybris_hook_pthread_sigmask(int how, const uint64_t *set, uint64_t *oldset)
++{
++    int saved_errno = errno;
++    long ret = syscall(SYS_rt_sigprocmask, how, set, oldset, (size_t)8);
++    int result = (ret == -1) ? errno : 0;
++    errno = saved_errno;
++    return result;
++}
++
++static int _hybris_hook_ppoll(void *fds, unsigned long nfds,
++                              const struct timespec *timeout, const uint64_t *sigmask)
++{
++    return (int)syscall(SYS_ppoll, fds, nfds, timeout, sigmask, (size_t)8);
++}
++
++/* ------------------------------------------------------------------ */
++/* Bionic semaphores: a single 32-bit word.                           */
++/* ------------------------------------------------------------------ */
++
++#define _HYBRIS_BIONIC_SEM_MAX_COUNT 0x3fffffffu
++
++static int _hybris_hook_sem_init(void *sem, int pshared, unsigned value)
++{
++    if (!sem || value > _HYBRIS_BIONIC_SEM_MAX_COUNT) {
++        errno = EINVAL;
++        return -1;
++    }
++    int word = (int)((value << 1) | (pshared ? 1u : 0u));
++    __atomic_store_n((int *)sem, word, __ATOMIC_RELAXED);
++    return 0;
++}
++
++static int _hybris_hook_sem_destroy(void *sem)
++{
++    (void)sem;
++    return 0;
++}
++
++static int _hybris_hook_sem_post(void *sem)
++{
++    int *word = (int *)sem;
++    int pshared = __atomic_load_n(word, __ATOMIC_RELAXED) & 1;
++    int old = __atomic_load_n(word, __ATOMIC_RELAXED);
++
++    for (;;) {
++        int count = old >> 1;
++        if (count == (int)_HYBRIS_BIONIC_SEM_MAX_COUNT) {
++            errno = EOVERFLOW;
++            return -1;
++        }
++        int newval = (count < 0) ? 2 : ((old & ~1) + 2);
++        newval |= old & 1;
++        if (__atomic_compare_exchange_n(word, &old, newval, 0,
++                                        __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {
++            if (count >= 0)
++                return 0;
++            int saved_errno = errno;
++            syscall(SYS_futex, word,
++                    FUTEX_WAKE | (pshared ? 0 : FUTEX_PRIVATE_FLAG),
++                    0x7fffffff, NULL, NULL, 0);
++            errno = saved_errno;
++            return 0;
++        }
++    }
++}
++
++static int _hybris_hook_sem_trywait(void *sem)
++{
++    int *word = (int *)sem;
++    int old = __atomic_load_n(word, __ATOMIC_RELAXED);
++
++    for (;;) {
++        if (old < 2) {
++            errno = EAGAIN;
++            return -1;
++        }
++        if (__atomic_compare_exchange_n(word, &old, old - 2, 0,
++                                        __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
++            return 0;
++    }
++}
++
++static int _hybris_bionic_futex_wait(int *word, int pshared, int waitval,
++                                     const struct timespec *timeout, int is_realtime)
++{
++    int saved_errno = errno;
++    int op = FUTEX_WAIT_BITSET | ((pshared & 1) ? 0 : FUTEX_PRIVATE_FLAG);
++    struct timespec ts;
++    const struct timespec *t = timeout;
++
++    if (timeout) {
++        if (is_realtime) {
++            struct timespec mono_now, rt_now;
++            clock_gettime(CLOCK_MONOTONIC, &mono_now);
++            clock_gettime(CLOCK_REALTIME, &rt_now);
++            int64_t sec = (int64_t)timeout->tv_sec - (int64_t)rt_now.tv_sec
++                          + (int64_t)mono_now.tv_sec;
++            int64_t nsec = (int64_t)timeout->tv_nsec - (int64_t)rt_now.tv_nsec
++                           + (int64_t)mono_now.tv_nsec;
++            if (nsec > 999999999LL) {
++                nsec -= 1000000000LL;
++                sec += 1;
++            } else if (nsec < 0) {
++                nsec += 1000000000LL;
++                sec -= 1;
++            }
++            ts.tv_sec = (time_t)sec;
++            ts.tv_nsec = (long)nsec;
++        } else {
++            ts = *timeout;
++        }
++        if (ts.tv_sec < 0)
++            return -ETIMEDOUT;
++        t = &ts;
++    }
++
++    long ret = syscall(SYS_futex, word, op, waitval, t, NULL, (int)-1);
++    int result = (ret == -1) ? -errno : (int)ret;
++    errno = saved_errno;
++    return result;
++}
++
++static int _hybris_hook_sem_wait(void *sem)
++{
++    int *word = (int *)sem;
++    int pshared = __atomic_load_n(word, __ATOMIC_RELAXED) & 1;
++
++    for (;;) {
++        int old = __atomic_load_n(word, __ATOMIC_RELAXED);
++        int prev;
++
++        for (;;) {
++            prev = old;
++            if (old < 0)
++                break;
++            int newval = (old >= 2) ? (old - 2) : (old | (int)0xfffffffe);
++            if (__atomic_compare_exchange_n(word, &old, newval, 0,
++                                            __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {
++                if (prev >= 2)
++                    return 0;
++                break;
++            }
++        }
++
++        int waitval = prev | (int)0xfffffffe;
++        int ret = _hybris_bionic_futex_wait(word, pshared, waitval, NULL, 0);
++        if (ret == -EINTR) {
++            errno = EINTR;
++            return -1;
++        }
++    }
++}
++
++static int _hybris_hook_sem_timedwait(void *sem, const struct timespec *timeout)
++{
++    int *word = (int *)sem;
++    int pshared = __atomic_load_n(word, __ATOMIC_RELAXED) & 1;
++
++    /* Fast path: decrement an available count. */
++    for (;;) {
++        int old = __atomic_load_n(word, __ATOMIC_RELAXED);
++        if (old < 2)
++            break;
++        if (__atomic_compare_exchange_n(word, &old, old - 2, 0,
++                                        __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
++            return 0;
++    }
++
++    if (!timeout) {
++        errno = EINVAL;
++        return -1;
++    }
++    if ((uint64_t)timeout->tv_nsec > 999999999ULL) {
++        errno = EINVAL;
++        return -1;
++    }
++    if (timeout->tv_sec < 0) {
++        errno = ETIMEDOUT;
++        return -1;
++    }
++
++    for (;;) {
++        int old = __atomic_load_n(word, __ATOMIC_RELAXED);
++        int prev;
++
++        for (;;) {
++            prev = old;
++            if (old < 0)
++                break;
++            int newval = (old >= 2) ? (old - 2) : (old | (int)0xfffffffe);
++            if (__atomic_compare_exchange_n(word, &old, newval, 0,
++                                            __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {
++                if (prev >= 2)
++                    return 0;
++                break;
++            }
++        }
++
++        int waitval = prev | (int)0xfffffffe;
++        int ret = _hybris_bionic_futex_wait(word, pshared, waitval, timeout, 1);
++        if (ret == -EINTR) {
++            errno = EINTR;
++            return -1;
++        }
++        if (ret == -ETIMEDOUT) {
++            errno = ETIMEDOUT;
++            return -1;
++        }
++        /* -EAGAIN: re-check the count and retry. */
++    }
++}
++
++/* ------------------------------------------------------------------ */
++/* Socket / filesystem structure conversions.                         */
++/* ------------------------------------------------------------------ */
++
++static ssize_t _hybris_hook_recvmsg(int sockfd, void *msg, int flags)
++{
++    if (msg)
++        *(uint32_t *)((char *)msg + 44) = 0;
++    return recvmsg(sockfd, (struct msghdr *)msg, flags);
++}
++
++static void *_hybris_hook___cmsg_nxthdr(void *msg, void *cmsg)
++{
++    uint64_t len = *(uint64_t *)cmsg;
++    char *next = (char *)cmsg + ((len + 7) & ~(uint64_t)7);
++    void *ctrl = *(void **)((char *)msg + 0x20);
++    size_t controllen = *(size_t *)((char *)msg + 0x28);
++
++    if ((uintptr_t)next - (uintptr_t)ctrl + 16 > controllen)
++        return NULL;
++    return next;
++}
++
++static int _hybris_hook_statvfs(const char *path, void *buf)
++{
++    struct statvfs sv;
++    int ret = statvfs(path, &sv);
++    if (ret == 0 && buf)
++        memcpy(buf, &sv, 88);
++    return ret;
++}
++
++static int _hybris_hook_fstatvfs(int fd, void *buf)
++{
++    struct statvfs sv;
++    int ret = fstatvfs(fd, &sv);
++    if (ret == 0 && buf)
++        memcpy(buf, &sv, 88);
++    return ret;
++}
++
++/* ------------------------------------------------------------------ */
++/* Android system properties (SDK >= 27 callback API).                */
++/* ------------------------------------------------------------------ */
++
++#define _HYBRIS_PROP_ENTRY_COUNT 256
++#define _HYBRIS_PROP_NAME_BUF 128
++
++struct _hybris_prop_entry {
++    char name[_HYBRIS_PROP_NAME_BUF];
++    char value[PROP_VALUE_MAX];
++    uint32_t serial;
++};
++
++static struct _hybris_prop_entry _hybris_prop_entries[_HYBRIS_PROP_ENTRY_COUNT];
++static uint32_t _hybris_prop_serial_counter = 0;
++static pthread_mutex_t _hybris_prop_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static struct _hybris_prop_entry *_hybris_musl_property_store(const char *name, const char *value)
++{
++    struct _hybris_prop_entry *entry = NULL;
++    struct _hybris_prop_entry *free_entry = NULL;
++    size_t value_len;
++
++    if (!name || !name[0] || !value)
++        return NULL;
++    if (strlen(name) >= _HYBRIS_PROP_NAME_BUF)
++        return NULL;
++
++    value_len = strlen(value);
++    if (value_len >= PROP_VALUE_MAX)
++        value_len = PROP_VALUE_MAX - 1;
++
++    pthread_mutex_lock(&_hybris_prop_lock);
++    for (int i = 0; i < _HYBRIS_PROP_ENTRY_COUNT; i++) {
++        struct _hybris_prop_entry *candidate = &_hybris_prop_entries[i];
++        if (!candidate->name[0]) {
++            if (!free_entry)
++                free_entry = candidate;
++            continue;
++        }
++        if (strcmp(candidate->name, name) == 0) {
++            entry = candidate;
++            break;
++        }
++    }
++
++    if (!entry) {
++        entry = free_entry;
++        if (!entry) {
++            pthread_mutex_unlock(&_hybris_prop_lock);
++            return NULL;
++        }
++        strcpy(entry->name, name);
++        memcpy(entry->value, value, value_len);
++        entry->value[value_len] = '\0';
++        entry->serial = ++_hybris_prop_serial_counter;
++    } else if (strncmp(entry->value, value, value_len) != 0 || entry->value[value_len] != '\0') {
++        memcpy(entry->value, value, value_len);
++        entry->value[value_len] = '\0';
++        entry->serial = ++_hybris_prop_serial_counter;
++    }
++    pthread_mutex_unlock(&_hybris_prop_lock);
++    return entry;
++}
++
++static const void *_hybris_musl_property_find(const char *name)
++{
++    char value[PROP_VALUE_MAX];
++
++    if (!name || strlen(name) >= _HYBRIS_PROP_NAME_BUF)
++        return NULL;
++    if (my_property_get(name, value, NULL) <= 0)
++        return NULL;
++    value[PROP_VALUE_MAX - 1] = '\0';
++    return _hybris_musl_property_store(name, value);
++}
++
++static void _hybris_musl_property_read_callback(const void *pi,
++    void (*callback)(void *cookie, const char *name, const char *value, uint32_t serial),
++    void *cookie)
++{
++    char name[_HYBRIS_PROP_NAME_BUF];
++    char value[PROP_VALUE_MAX];
++    uint32_t serial;
++
++    if (!pi || !callback)
++        return;
++
++    pthread_mutex_lock(&_hybris_prop_lock);
++    memcpy(name, pi, sizeof(name));
++    memcpy(value, (const char *)pi + _HYBRIS_PROP_NAME_BUF, sizeof(value));
++    memcpy(&serial, (const char *)pi + _HYBRIS_PROP_NAME_BUF + PROP_VALUE_MAX, sizeof(serial));
++    pthread_mutex_unlock(&_hybris_prop_lock);
++
++    name[sizeof(name) - 1] = '\0';
++    value[sizeof(value) - 1] = '\0';
++    callback(cookie, name, value, serial);
++}
++
++static int _hybris_musl_property_read(const void *pi, char *name, char *value)
++{
++    char local_name[_HYBRIS_PROP_NAME_BUF];
++    char local_value[PROP_VALUE_MAX];
++
++    if (!pi)
++        return 0;
++
++    pthread_mutex_lock(&_hybris_prop_lock);
++    memcpy(local_name, pi, sizeof(local_name));
++    memcpy(local_value, (const char *)pi + _HYBRIS_PROP_NAME_BUF, sizeof(local_value));
++    pthread_mutex_unlock(&_hybris_prop_lock);
++
++    local_name[sizeof(local_name) - 1] = '\0';
++    local_value[sizeof(local_value) - 1] = '\0';
++    if (name)
++        strcpy(name, local_name);
++    if (value)
++        strcpy(value, local_value);
++    return (int)strlen(local_value);
++}
++
++static uint32_t _hybris_musl_property_serial(const void *pi)
++{
++    uint32_t serial;
++
++    if (!pi)
++        return 0;
++    pthread_mutex_lock(&_hybris_prop_lock);
++    memcpy(&serial, (const char *)pi + _HYBRIS_PROP_NAME_BUF + PROP_VALUE_MAX, sizeof(serial));
++    pthread_mutex_unlock(&_hybris_prop_lock);
++    return serial;
++}
++
++static int _hybris_musl_property_wait(const void *pi, uint32_t old_serial,
++                                      uint32_t *new_serial_ptr,
++                                      const struct timespec *relative_timeout)
++{
++    struct timespec deadline;
++    int has_deadline = 0;
++
++    if (!pi) {
++        if (new_serial_ptr)
++            *new_serial_ptr = 0;
++        return 0;
++    }
++
++    const char *entry_name = (const char *)pi;
++    if (relative_timeout) {
++        clock_gettime(CLOCK_MONOTONIC, &deadline);
++        deadline.tv_sec += relative_timeout->tv_sec;
++        deadline.tv_nsec += relative_timeout->tv_nsec;
++        if (deadline.tv_nsec >= 1000000000L) {
++            deadline.tv_sec += 1;
++            deadline.tv_nsec -= 1000000000L;
++        }
++        has_deadline = 1;
++    }
++
++    for (;;) {
++        char value[PROP_VALUE_MAX];
++        char current_name[_HYBRIS_PROP_NAME_BUF];
++        uint32_t serial;
++
++        pthread_mutex_lock(&_hybris_prop_lock);
++        memcpy(current_name, entry_name, sizeof(current_name));
++        pthread_mutex_unlock(&_hybris_prop_lock);
++        current_name[sizeof(current_name) - 1] = '\0';
++
++        int len = my_property_get(current_name, value, NULL);
++        if (len > 0) {
++            value[PROP_VALUE_MAX - 1] = '\0';
++            _hybris_musl_property_store(current_name, value);
++        }
++
++        pthread_mutex_lock(&_hybris_prop_lock);
++        memcpy(&serial, entry_name + _HYBRIS_PROP_NAME_BUF + PROP_VALUE_MAX, sizeof(serial));
++        pthread_mutex_unlock(&_hybris_prop_lock);
++
++        if (serial != old_serial) {
++            if (new_serial_ptr)
++                *new_serial_ptr = serial;
++            return 1;
++        }
++        if (has_deadline) {
++            struct timespec now;
++            clock_gettime(CLOCK_MONOTONIC, &now);
++            if (now.tv_sec > deadline.tv_sec ||
++                (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec)) {
++                if (new_serial_ptr)
++                    *new_serial_ptr = serial;
++                return 0;
++            }
++        }
++        struct timespec pause = { 0, 20000000 };
++        nanosleep(&pause, NULL);
++    }
++}
++
++struct _hybris_prop_foreach_ctx {
++    void (*propfn)(const void *pi, void *cookie);
++    void *cookie;
++};
++
++static void _hybris_musl_property_foreach_adapter(const char *key, const char *value, void *cookie)
++{
++    struct _hybris_prop_foreach_ctx *ctx = cookie;
++    if (!ctx || !ctx->propfn)
++        return;
++    const void *pi = _hybris_musl_property_store(key, value ? value : "");
++    if (pi)
++        ctx->propfn(pi, ctx->cookie);
++}
++
++static int _hybris_musl_property_foreach(void (*propfn)(const void *pi, void *cookie), void *cookie)
++{
++    if (!propfn)
++        return 0;
++    struct _hybris_prop_foreach_ctx ctx;
++    ctx.propfn = propfn;
++    ctx.cookie = cookie;
++    return my_property_list(_hybris_musl_property_foreach_adapter, &ctx);
++}
++
++static uint32_t _hybris_musl_property_area_serial(void)
++{
++    uint32_t serial;
++    pthread_mutex_lock(&_hybris_prop_lock);
++    serial = _hybris_prop_serial_counter;
++    pthread_mutex_unlock(&_hybris_prop_lock);
++    return serial;
++}
++
++/* ------------------------------------------------------------------ */
++/* C++ thread-local destructors.                                      */
++/* ------------------------------------------------------------------ */
++
++struct _hybris_tls_dtor_node {
++    void (*dtor)(void *);
++    void *obj;
++    void *dso_symbol;
++    struct _hybris_tls_dtor_node *next;
++};
++
++static pthread_key_t _hybris_tls_dtor_key;
++static pthread_once_t _hybris_tls_dtor_once = PTHREAD_ONCE_INIT;
++
++static void _hybris_tls_dtor_run(void *data)
++{
++    struct _hybris_tls_dtor_node *node = data;
++    pthread_setspecific(_hybris_tls_dtor_key, NULL);
++    while (node) {
++        struct _hybris_tls_dtor_node *next = node->next;
++        if (node->dtor)
++            node->dtor(node->obj);
++        free(node);
++        node = next;
++    }
++}
++
++static void _hybris_tls_dtor_key_init(void)
++{
++    pthread_key_create(&_hybris_tls_dtor_key, _hybris_tls_dtor_run);
++}
++
++static int _hybris_musl_thread_atexit_impl(void (*dtor)(void *), void *obj, void *dso_symbol)
++{
++    struct _hybris_tls_dtor_node *node = malloc(sizeof(*node));
++    if (!node)
++        return -1;
++    node->dtor = dtor;
++    node->obj = obj;
++    node->dso_symbol = dso_symbol;
++
++    pthread_once(&_hybris_tls_dtor_once, _hybris_tls_dtor_key_init);
++    node->next = pthread_getspecific(_hybris_tls_dtor_key);
++    int ret = pthread_setspecific(_hybris_tls_dtor_key, node);
++    if (ret != 0) {
++        free(node);
++        return ret;
++    }
++    return 0;
++}
++
++/* ------------------------------------------------------------------ */
++/* Miscellaneous bionic libc helpers.                                 */
++/* ------------------------------------------------------------------ */
++
++static int _hybris_hook___register_atfork(void (*prepare)(void), void (*parent)(void),
++                                          void (*child)(void), void *dso_handle)
++{
++    (void)dso_handle;
++    return pthread_atfork(prepare, parent, child);
++}
++
++static off_t _hybris_hook_lseek64(int fd, off_t offset, int whence)
++{
++    return lseek(fd, offset, whence);
++}
++
++static int _hybris_hook_isnanf(float x)
++{
++    return __builtin_isnan(x);
++}
++
++static void *_hybris_hook_memset_explicit(void *s, int c, size_t n)
++{
++    void *ret = memset(s, c, n);
++    __asm__ __volatile__("" : : "r"(ret) : "memory");
++    return ret;
++}
++
++static long long _hybris_hook_strtoll_l(const char *nptr, char **endptr, int base, locale_t loc)
++{
++    (void)loc;
++    return strtoll(nptr, endptr, base);
++}
++
++static unsigned long long _hybris_hook_strtoull_l(const char *nptr, char **endptr, int base, locale_t loc)
++{
++    (void)loc;
++    return strtoull(nptr, endptr, base);
++}
++
++static int _hybris_hook_tgkill(int tgid, int tid, int sig)
++{
++    return (int)syscall(SYS_tgkill, tgid, tid, sig);
++}
++
++static const char *_hybris_hook_getprogname(void)
++{
++    return program_invocation_short_name ? program_invocation_short_name : "?";
++}
++
++static uint64_t _hybris_hook_android_fdsan_create_owner_tag(int tag_type, uint64_t tag)
++{
++    if (tag == 0)
++        return 0;
++    if ((unsigned)tag_type >= 256)
++        abort();
++    return (tag & 0x00ffffffffffffffULL) | ((uint64_t)(unsigned)tag_type << 56);
++}
++
++static uint64_t _hybris_hook_android_fdsan_get_owner_tag(int fd)
++{
++    (void)fd;
++    return 0;
++}
++
++static int _hybris_hook_android_get_device_api_level(void)
++{
++    char value[PROP_VALUE_MAX];
++    if (my_property_get("ro.build.version.sdk", value, NULL) > 0) {
++        int level = atoi(value);
++        if (level > 0)
++            return level;
++    }
++    return 28;
++}
++
++static void _hybris_hook_android_set_abort_message(const char *msg)
++{
++    (void)msg;
++}
++
++/* ------------------------------------------------------------------ */
++/* Bionic fortify helpers (Android 17).                               */
++/* ------------------------------------------------------------------ */
++
++static void _hybris_hook___assert(const char *file, int line, const char *expr)
++{
++    fprintf(stderr, "hybris: %s:%d: assertion \"%s\" failed\n",
++            file ? file : "?", line, expr ? expr : "?");
++    abort();
++}
++
++static void _hybris_hook___assert2(const char *file, int line, const char *func, const char *expr)
++{
++    fprintf(stderr, "hybris: %s:%d: %s: assertion \"%s\" failed\n",
++            file ? file : "?", line, func ? func : "?", expr ? expr : "?");
++    abort();
++}
++
++static void _hybris_hook___FD_SET_chk(int fd, fd_set *set, size_t set_size)
++{
++    if (fd < 0 || fd >= 1024 || set_size <= 127)
++        _hybris_fortify_fail("__FD_SET_chk", "fd_set size mismatch");
++    FD_SET(fd, set);
++}
++
++static int _hybris_hook___FD_ISSET_chk(int fd, const fd_set *set, size_t set_size)
++{
++    if (fd < 0 || fd >= 1024 || set_size <= 127)
++        _hybris_fortify_fail("__FD_ISSET_chk", "fd_set size mismatch");
++    return FD_ISSET(fd, set);
++}
++
++static size_t _hybris_hook___fwrite_chk(const void *ptr, size_t size, size_t nmemb,
++                                        FILE *stream, size_t buf_size)
++{
++    size_t total;
++    if (__builtin_mul_overflow(size, nmemb, &total) || total > buf_size)
++        _hybris_fortify_fail("__fwrite_chk", "buffer overflow detected");
++    return fwrite(ptr, size, nmemb, stream);
++}
++
++static ssize_t _hybris_hook___read_chk(int fd, void *buf, size_t count, size_t buf_size)
++{
++    if ((ssize_t)count < 0 || count > buf_size)
++        _hybris_fortify_fail("__read_chk", "buffer overflow detected");
++    return read(fd, buf, count);
++}
++
++static ssize_t _hybris_hook___write_chk(int fd, const void *buf, size_t count, size_t buf_size)
++{
++    if ((ssize_t)count < 0 || count > buf_size)
++        _hybris_fortify_fail("__write_chk", "buffer overflow detected");
++    return write(fd, buf, count);
++}
++
++static ssize_t _hybris_hook___pread_chk(int fd, void *buf, size_t count, off_t offset,
++                                        size_t buf_size)
++{
++    if ((ssize_t)count < 0 || count > buf_size)
++        _hybris_fortify_fail("__pread_chk", "buffer overflow detected");
++    return pread(fd, buf, count, offset);
++}
++
++static ssize_t _hybris_hook___pwrite_chk(int fd, const void *buf, size_t count, off_t offset,
++                                         size_t buf_size)
++{
++    if ((ssize_t)count < 0 || count > buf_size)
++        _hybris_fortify_fail("__pwrite_chk", "buffer overflow detected");
++    return pwrite(fd, buf, count, offset);
++}
++
++static int _hybris_hook___open_2(const char *path, int flags)
++{
++    if ((flags & O_CREAT) || (flags & 0x404000) == 0x404000)
++        _hybris_fortify_fail("__open_2", "invalid flags");
++    return _hybris_hook_open(path, flags, 0);
++}
++
++static int _hybris_hook___openat_2(int dirfd, const char *path, int flags)
++{
++    if ((flags & O_CREAT) || (flags & 0x404000) == 0x404000)
++        _hybris_fortify_fail("__openat_2", "invalid flags");
++    return _hybris_hook_openat(dirfd, path, flags, 0);
++}
++
++static void *_hybris_hook___memcpy_chk(void *dst, const void *src, size_t len, size_t dst_len)
++{
++    if (len > dst_len)
++        _hybris_fortify_fail("__memcpy_chk", "buffer overflow detected");
++    return memcpy(dst, src, len);
++}
++
++static void *_hybris_hook___memmove_chk(void *dst, const void *src, size_t len, size_t dst_len)
++{
++    if (len > dst_len)
++        _hybris_fortify_fail("__memmove_chk", "buffer overflow detected");
++    return memmove(dst, src, len);
++}
++
++static void *_hybris_hook___memset_chk(void *dst, int c, size_t len, size_t dst_len)
++{
++    if (len > dst_len)
++        _hybris_fortify_fail("__memset_chk", "buffer overflow detected");
++    return memset(dst, c, len);
++}
++
++static char *_hybris_hook___strcpy_chk(char *dst, const char *src, size_t dst_len)
++{
++    size_t len = strlen(src);
++    if (len >= dst_len)
++        _hybris_fortify_fail("__strcpy_chk", "buffer overflow detected");
++    return memcpy(dst, src, len + 1);
++}
++
++static char *_hybris_hook___strncpy_chk(char *dst, const char *src, size_t n, size_t dst_len)
++{
++    if (n > dst_len)
++        _hybris_fortify_fail("__strncpy_chk", "buffer overflow detected");
++    return strncpy(dst, src, n);
++}
++
++static char *_hybris_hook___strncpy_chk2(char *dst, const char *src, size_t n,
++                                         size_t dst_len, size_t src_len)
++{
++    if (n > dst_len)
++        _hybris_fortify_fail("__strncpy_chk2", "buffer overflow detected");
++    if (n == 0)
++        return dst;
++    for (size_t i = 0; i < n; i++) {
++        if (i >= src_len)
++            _hybris_fortify_fail("__strncpy_chk2", "source buffer overflow detected");
++        char c = src[i];
++        dst[i] = c;
++        if (c == '\0') {
++            if (i + 1 < n)
++                memset(dst + i + 1, 0, n - i - 1);
++            return dst;
++        }
++    }
++    return dst;
++}
++
++static size_t _hybris_hook___strlcpy_chk(char *dst, const char *src, size_t size, size_t dst_len)
++{
++    if (size > dst_len)
++        _hybris_fortify_fail("__strlcpy_chk", "buffer overflow detected");
++    return strlcpy(dst, src, size);
++}
++
++static char *_hybris_hook___strncat_chk(char *dst, const char *src, size_t n, size_t dst_len)
++{
++    if (n == 0)
++        return dst;
++    size_t dlen = strlen(dst);
++    if (dlen >= dst_len)
++        _hybris_fortify_fail("__strncat_chk", "buffer overflow detected");
++    size_t room = dst_len - dlen;
++    for (size_t i = 0; i < n; i++) {
++        char c = src[i];
++        if (c == '\0') {
++            dst[dlen] = '\0';
++            return dst;
++        }
++        if (room <= 1)
++            _hybris_fortify_fail("__strncat_chk", "buffer overflow detected");
++        dst[dlen++] = c;
++        room--;
++    }
++    dst[dlen] = '\0';
++    return dst;
++}
++
++static size_t _hybris_hook___strlen_chk(const char *s, size_t s_len)
++{
++    size_t len = strlen(s);
++    if (len >= s_len)
++        _hybris_fortify_fail("__strlen_chk", "buffer overflow detected");
++    return len;
++}
++
++static char *_hybris_hook___strchr_chk(const char *s, int ch, size_t s_len)
++{
++    unsigned char c = (unsigned char)ch;
++    for (size_t i = 0; i < s_len; i++) {
++        unsigned char b = (unsigned char)s[i];
++        if (b == c)
++            return (char *)(s + i);
++        if (b == '\0')
++            return NULL;
++    }
++    _hybris_fortify_fail("__strchr_chk", "buffer overflow detected");
++    return NULL;
++}
++
++static int _hybris_hook___vsnprintf_chk(char *dst, size_t size, int flags,
++                                        size_t dst_len, const char *fmt, va_list ap)
++{
++    (void)flags;
++    if (size > dst_len)
++        _hybris_fortify_fail("__vsnprintf_chk", "buffer overflow detected");
++    return vsnprintf(dst, size, fmt, ap);
++}
++
++static int _hybris_hook___vsprintf_chk(char *dst, int flags, size_t dst_len,
++                                       const char *fmt, va_list ap)
++{
++    (void)flags;
++    size_t size = (dst_len == (size_t)-1) ? (size_t)INT64_MAX : dst_len;
++    int ret = vsnprintf(dst, size, fmt, ap);
++    uint64_t needed = (uint64_t)(int64_t)(int32_t)((uint32_t)ret + 1u);
++    if ((uint64_t)dst_len < needed)
++        _hybris_fortify_fail("__vsprintf_chk", "buffer overflow detected");
++    return ret;
++}
++#endif /* !__GLIBC__ */
++
+ // old property hooks for pre-android 8 approach
+ static struct _hook hooks_properties[] = {
+     HOOK_INDIRECT(property_get),
+@@ -3702,6 +4683,239 @@ static struct _hook hooks_common[] = {
+     HOOK_INDIRECT(__fsetlocking),
+     HOOK_INDIRECT(_flushlbf),
+     HOOK_INDIRECT(__fpurge),
++#ifndef __GLIBC__
++    HOOK_DIRECT_NO_DEBUG(__cxa_atexit),
++    HOOK_DIRECT_NO_DEBUG(__cxa_finalize),
++    HOOK_DIRECT_NO_DEBUG(__stack_chk_fail),
++    HOOK_DIRECT_NO_DEBUG(_exit),
++    HOOK_DIRECT_NO_DEBUG(accept),
++    HOOK_DIRECT_NO_DEBUG(accept4),
++    HOOK_DIRECT_NO_DEBUG(alarm),
++    HOOK_DIRECT_NO_DEBUG(asctime),
++    HOOK_DIRECT_NO_DEBUG(atof),
++    HOOK_DIRECT_NO_DEBUG(atoi),
++    HOOK_DIRECT_NO_DEBUG(atol),
++    HOOK_DIRECT_NO_DEBUG(bind),
++    HOOK_DIRECT_NO_DEBUG(btowc),
++    HOOK_DIRECT_NO_DEBUG(chdir),
++    HOOK_DIRECT_NO_DEBUG(chmod),
++    HOOK_DIRECT_NO_DEBUG(chown),
++    HOOK_DIRECT_NO_DEBUG(clock_gettime),
++    HOOK_DIRECT_NO_DEBUG(connect),
++    HOOK_DIRECT_NO_DEBUG(creat),
++    HOOK_DIRECT_NO_DEBUG(div),
++    HOOK_DIRECT_NO_DEBUG(dup),
++    HOOK_DIRECT_NO_DEBUG(dup2),
++    HOOK_DIRECT_NO_DEBUG(epoll_create1),
++    HOOK_DIRECT_NO_DEBUG(epoll_ctl),
++    HOOK_DIRECT_NO_DEBUG(epoll_wait),
++    HOOK_DIRECT_NO_DEBUG(eventfd),
++    HOOK_DIRECT_NO_DEBUG(execv),
++    HOOK_DIRECT_NO_DEBUG(execve),
++    HOOK_DIRECT_NO_DEBUG(exit),
++    HOOK_DIRECT_NO_DEBUG(fchmod),
++    HOOK_DIRECT_NO_DEBUG(fchmodat),
++    HOOK_DIRECT_NO_DEBUG(fchown),
++    HOOK_DIRECT_NO_DEBUG(fcntl),
++    HOOK_DIRECT_NO_DEBUG(fdatasync),
++    HOOK_DIRECT_NO_DEBUG(fnmatch),
++    HOOK_DIRECT_NO_DEBUG(fstat),
++    HOOK_DIRECT_NO_DEBUG(fstatfs),
++    HOOK_DIRECT_NO_DEBUG(fsync),
++    HOOK_DIRECT_NO_DEBUG(ftruncate),
++    HOOK_DIRECT_NO_DEBUG(gai_strerror),
++    HOOK_DIRECT_NO_DEBUG(getcwd),
++    HOOK_DIRECT_NO_DEBUG(getegid),
++    HOOK_DIRECT_NO_DEBUG(geteuid),
++    HOOK_DIRECT_NO_DEBUG(getgid),
++    HOOK_DIRECT_NO_DEBUG(getgroups),
++    HOOK_DIRECT_NO_DEBUG(getpagesize),
++    HOOK_DIRECT_NO_DEBUG(getpeername),
++    HOOK_DIRECT_NO_DEBUG(getpriority),
++    HOOK_DIRECT_NO_DEBUG(getrlimit),
++    HOOK_DIRECT_NO_DEBUG(getrusage),
++    HOOK_DIRECT_NO_DEBUG(getsockname),
++    HOOK_DIRECT_NO_DEBUG(getsockopt),
++    HOOK_DIRECT_NO_DEBUG(gettimeofday),
++    HOOK_DIRECT_NO_DEBUG(getuid),
++    HOOK_DIRECT_NO_DEBUG(inet_ntoa),
++    HOOK_DIRECT_NO_DEBUG(ioctl),
++    HOOK_DIRECT_NO_DEBUG(isatty),
++    HOOK_DIRECT_NO_DEBUG(iswalpha_l),
++    HOOK_DIRECT_NO_DEBUG(iswblank_l),
++    HOOK_DIRECT_NO_DEBUG(iswcntrl_l),
++    HOOK_DIRECT_NO_DEBUG(iswdigit_l),
++    HOOK_DIRECT_NO_DEBUG(iswlower_l),
++    HOOK_DIRECT_NO_DEBUG(iswprint_l),
++    HOOK_DIRECT_NO_DEBUG(iswpunct_l),
++    HOOK_DIRECT_NO_DEBUG(iswspace_l),
++    HOOK_DIRECT_NO_DEBUG(iswupper_l),
++    HOOK_DIRECT_NO_DEBUG(iswxdigit_l),
++    HOOK_DIRECT_NO_DEBUG(kill),
++    HOOK_DIRECT_NO_DEBUG(ldexp),
++    HOOK_DIRECT_NO_DEBUG(link),
++    HOOK_DIRECT_NO_DEBUG(listen),
++    HOOK_DIRECT_NO_DEBUG(lseek),
++    HOOK_DIRECT_NO_DEBUG(madvise),
++    HOOK_DIRECT_NO_DEBUG(mbrlen),
++    HOOK_DIRECT_NO_DEBUG(mbrtowc),
++    HOOK_DIRECT_NO_DEBUG(mbsnrtowcs),
++    HOOK_DIRECT_NO_DEBUG(mbsrtowcs),
++    HOOK_DIRECT_NO_DEBUG(mbtowc),
++    HOOK_DIRECT_NO_DEBUG(memfd_create),
++    HOOK_DIRECT_NO_DEBUG(mkdir),
++    HOOK_DIRECT_NO_DEBUG(mkdirat),
++    HOOK_DIRECT_NO_DEBUG(mkdtemp),
++    HOOK_DIRECT_NO_DEBUG(mkstemp),
++    HOOK_DIRECT_NO_DEBUG(nanosleep),
++    HOOK_DIRECT_NO_DEBUG(nftw),
++    HOOK_DIRECT_NO_DEBUG(pathconf),
++    HOOK_DIRECT_NO_DEBUG(perror),
++    HOOK_DIRECT_NO_DEBUG(pipe),
++    HOOK_DIRECT_NO_DEBUG(pipe2),
++    HOOK_DIRECT_NO_DEBUG(poll),
++    HOOK_DIRECT_NO_DEBUG(pread),
++    HOOK_DIRECT_NO_DEBUG(process_vm_readv),
++    HOOK_DIRECT_NO_DEBUG(ptrace),
++    HOOK_DIRECT_NO_DEBUG(putchar),
++    HOOK_DIRECT_NO_DEBUG(qsort),
++    HOOK_DIRECT_NO_DEBUG(rand),
++    HOOK_DIRECT_NO_DEBUG(read),
++    HOOK_DIRECT_NO_DEBUG(readlink),
++    HOOK_DIRECT_NO_DEBUG(readv),
++    HOOK_DIRECT_NO_DEBUG(realpath),
++    HOOK_DIRECT_NO_DEBUG(recvfrom),
++    HOOK_DIRECT_NO_DEBUG(remove),
++    HOOK_DIRECT_NO_DEBUG(rename),
++    HOOK_DIRECT_NO_DEBUG(rmdir),
++    HOOK_DIRECT_NO_DEBUG(sched_get_priority_max),
++    HOOK_DIRECT_NO_DEBUG(sched_get_priority_min),
++    HOOK_DIRECT_NO_DEBUG(sched_setaffinity),
++    HOOK_DIRECT_NO_DEBUG(sched_setscheduler),
++    HOOK_DIRECT_NO_DEBUG(sched_yield),
++    HOOK_DIRECT_NO_DEBUG(select),
++    HOOK_DIRECT_NO_DEBUG(sendfile),
++    HOOK_DIRECT_NO_DEBUG(sendmsg),
++    HOOK_DIRECT_NO_DEBUG(sendto),
++    HOOK_DIRECT_NO_DEBUG(setpriority),
++    HOOK_DIRECT_NO_DEBUG(setrlimit),
++    HOOK_DIRECT_NO_DEBUG(setsockopt),
++    HOOK_DIRECT_NO_DEBUG(shutdown),
++    HOOK_DIRECT_NO_DEBUG(sleep),
++    HOOK_DIRECT_NO_DEBUG(socket),
++    HOOK_DIRECT_NO_DEBUG(socketpair),
++    HOOK_DIRECT_NO_DEBUG(srand),
++    HOOK_DIRECT_NO_DEBUG(statfs),
++    HOOK_DIRECT_NO_DEBUG(strchrnul),
++    HOOK_DIRECT_NO_DEBUG(strcoll_l),
++    HOOK_DIRECT_NO_DEBUG(strftime_l),
++    HOOK_DIRECT_NO_DEBUG(strtod_l),
++    HOOK_DIRECT_NO_DEBUG(strtof),
++    HOOK_DIRECT_NO_DEBUG(strtof_l),
++    HOOK_DIRECT_NO_DEBUG(strtoimax),
++    HOOK_DIRECT_NO_DEBUG(strtold),
++    HOOK_DIRECT_NO_DEBUG(strtold_l),
++    HOOK_DIRECT_NO_DEBUG(strtoll),
++    HOOK_DIRECT_NO_DEBUG(strtoul),
++    HOOK_DIRECT_NO_DEBUG(strtoull),
++    HOOK_DIRECT_NO_DEBUG(strxfrm_l),
++    HOOK_DIRECT_NO_DEBUG(symlink),
++    HOOK_DIRECT_NO_DEBUG(syscall),
++    HOOK_DIRECT_NO_DEBUG(time),
++    HOOK_DIRECT_NO_DEBUG(timespec_get),
++    HOOK_DIRECT_NO_DEBUG(towlower_l),
++    HOOK_DIRECT_NO_DEBUG(towupper_l),
++    HOOK_DIRECT_NO_DEBUG(truncate),
++    HOOK_DIRECT_NO_DEBUG(uname),
++    HOOK_DIRECT_NO_DEBUG(ungetwc),
++    HOOK_DIRECT_NO_DEBUG(unlink),
++    HOOK_DIRECT_NO_DEBUG(unlinkat),
++    HOOK_DIRECT_NO_DEBUG(usleep),
++    HOOK_DIRECT_NO_DEBUG(utimensat),
++    HOOK_DIRECT_NO_DEBUG(wait),
++    HOOK_DIRECT_NO_DEBUG(waitpid),
++    HOOK_DIRECT_NO_DEBUG(wcrtomb),
++    HOOK_DIRECT_NO_DEBUG(wcscoll_l),
++    HOOK_DIRECT_NO_DEBUG(wcslen),
++    HOOK_DIRECT_NO_DEBUG(wcsnrtombs),
++    HOOK_DIRECT_NO_DEBUG(wcstod),
++    HOOK_DIRECT_NO_DEBUG(wcstof),
++    HOOK_DIRECT_NO_DEBUG(wcstol),
++    HOOK_DIRECT_NO_DEBUG(wcstold),
++    HOOK_DIRECT_NO_DEBUG(wcstoll),
++    HOOK_DIRECT_NO_DEBUG(wcstoul),
++    HOOK_DIRECT_NO_DEBUG(wcstoull),
++    HOOK_DIRECT_NO_DEBUG(wcsxfrm_l),
++    HOOK_DIRECT_NO_DEBUG(wctob),
++    HOOK_DIRECT_NO_DEBUG(write),
++    HOOK_TO(environ, &environ),
++    HOOK_TO(stdin, &stdin),
++    HOOK_TO(stdout, &stdout),
++    HOOK_TO(stderr, &stderr),
++    HOOK_TO(__cmsg_nxthdr, _hybris_hook___cmsg_nxthdr),
++    HOOK_TO(__cxa_thread_atexit_impl, _hybris_musl_thread_atexit_impl),
++    HOOK_TO(__register_atfork, _hybris_hook___register_atfork),
++    HOOK_TO(lseek64, _hybris_hook_lseek64),
++    HOOK_TO(isnanf, _hybris_hook_isnanf),
++    HOOK_TO(memset_explicit, _hybris_hook_memset_explicit),
++    HOOK_TO(strtoll_l, _hybris_hook_strtoll_l),
++    HOOK_TO(strtoull_l, _hybris_hook_strtoull_l),
++    HOOK_TO(tgkill, _hybris_hook_tgkill),
++    HOOK_TO(getprogname, _hybris_hook_getprogname),
++    HOOK_TO(android_fdsan_create_owner_tag, _hybris_hook_android_fdsan_create_owner_tag),
++    HOOK_TO(android_fdsan_get_owner_tag, _hybris_hook_android_fdsan_get_owner_tag),
++    HOOK_TO(android_get_device_api_level, _hybris_hook_android_get_device_api_level),
++    HOOK_TO(android_set_abort_message, _hybris_hook_android_set_abort_message),
++    HOOK_TO(__system_property_set, _hybris_hook_property_set),
++    HOOK_TO(__system_property_get, _hybris_hook___system_property_get),
++    HOOK_TO(__FD_ISSET_chk, _hybris_hook___FD_ISSET_chk),
++    HOOK_TO(__FD_SET_chk, _hybris_hook___FD_SET_chk),
++    HOOK_TO(__assert, _hybris_hook___assert),
++    HOOK_TO(__assert2, _hybris_hook___assert2),
++    HOOK_TO(__fwrite_chk, _hybris_hook___fwrite_chk),
++    HOOK_TO(__memcpy_chk, _hybris_hook___memcpy_chk),
++    HOOK_TO(__memmove_chk, _hybris_hook___memmove_chk),
++    HOOK_TO(__memset_chk, _hybris_hook___memset_chk),
++    HOOK_TO(__open_2, _hybris_hook___open_2),
++    HOOK_TO(__openat_2, _hybris_hook___openat_2),
++    HOOK_TO(__pread_chk, _hybris_hook___pread_chk),
++    HOOK_TO(__pwrite_chk, _hybris_hook___pwrite_chk),
++    HOOK_TO(__read_chk, _hybris_hook___read_chk),
++    HOOK_TO(__write_chk, _hybris_hook___write_chk),
++    HOOK_TO(__strchr_chk, _hybris_hook___strchr_chk),
++    HOOK_TO(__strcpy_chk, _hybris_hook___strcpy_chk),
++    HOOK_TO(__strlcpy_chk, _hybris_hook___strlcpy_chk),
++    HOOK_TO(__strlen_chk, _hybris_hook___strlen_chk),
++    HOOK_TO(__strncat_chk, _hybris_hook___strncat_chk),
++    HOOK_TO(__strncpy_chk, _hybris_hook___strncpy_chk),
++    HOOK_TO(__strncpy_chk2, _hybris_hook___strncpy_chk2),
++    HOOK_TO(__vsnprintf_chk, _hybris_hook___vsnprintf_chk),
++    HOOK_TO(__vsprintf_chk, _hybris_hook___vsprintf_chk),
++    HOOK_TO(__system_property_find, _hybris_musl_property_find),
++    HOOK_TO(__system_property_read, _hybris_musl_property_read),
++    HOOK_TO(__system_property_read_callback, _hybris_musl_property_read_callback),
++    HOOK_TO(__system_property_serial, _hybris_musl_property_serial),
++    HOOK_TO(__system_property_wait, _hybris_musl_property_wait),
++    HOOK_TO(__system_property_foreach, _hybris_musl_property_foreach),
++    HOOK_TO(__system_property_area_serial, _hybris_musl_property_area_serial),
++    HOOK_INDIRECT(recvmsg),
++    HOOK_INDIRECT(statvfs),
++    HOOK_INDIRECT(fstatvfs),
++    HOOK_INDIRECT(sem_init),
++    HOOK_INDIRECT(sem_destroy),
++    HOOK_INDIRECT(sem_post),
++    HOOK_INDIRECT(sem_trywait),
++    HOOK_INDIRECT(sem_wait),
++    HOOK_INDIRECT(sem_timedwait),
++    HOOK_INDIRECT(sigaction),
++    HOOK_INDIRECT(sigemptyset),
++    HOOK_INDIRECT(sigfillset),
++    HOOK_INDIRECT(sigaddset),
++    HOOK_INDIRECT(sigdelset),
++    HOOK_INDIRECT(sigismember),
++    HOOK_INDIRECT(pthread_sigmask),
++    HOOK_INDIRECT(ppoll),
++#endif
+ };
+ 
+ static struct _hook hooks_mm[] = {
