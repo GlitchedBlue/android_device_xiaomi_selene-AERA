@@ -1,0 +1,201 @@
+diff --git a/hybris/common/o/hybris_compat.h b/hybris/common/o/hybris_compat.h
+--- a/hybris/common/o/hybris_compat.h
++++ b/hybris/common/o/hybris_compat.h
+@@ -58,6 +58,29 @@
+ #define DT_ANDROID_RELA (DT_LOOS + 4)
+ #define DT_ANDROID_RELASZ (DT_LOOS + 5)
+ 
++/*
++ * Android's RELR tags (and the standard RELR tags used by newer vendor ELF
++ * files). RELR entries compactly describe R_*_RELATIVE relocations.
++ */
++#ifndef DT_ANDROID_RELR
++#define DT_ANDROID_RELR 0x6fffe000
++#endif
++#ifndef DT_ANDROID_RELRSZ
++#define DT_ANDROID_RELRSZ 0x6fffe001
++#endif
++#ifndef DT_ANDROID_RELRENT
++#define DT_ANDROID_RELRENT 0x6fffe003
++#endif
++#ifndef DT_RELR
++#define DT_RELR 36
++#endif
++#ifndef DT_RELRSZ
++#define DT_RELRSZ 35
++#endif
++#ifndef DT_RELRENT
++#define DT_RELRENT 37
++#endif
++
+ #if defined (__aarch64__)
+ 
+ #ifndef R_AARCH64_TLS_DTPREL32
+diff --git a/hybris/common/o/linker_soinfo.h b/hybris/common/o/linker_soinfo.h
+--- a/hybris/common/o/linker_soinfo.h
++++ b/hybris/common/o/linker_soinfo.h
+@@ -286,6 +286,8 @@
+   bool relocate(const VersionTracker& version_tracker, ElfRelIteratorT&& rel_iterator,
+                 const soinfo_list_t& global_group, const soinfo_list_t& local_group);
+ 
++  bool relocate_relr(const ElfW(Addr)* relr, size_t count);
++
+  private:
+   // This part of the structure is only available
+   // when FLAG_NEW_SOINFO is set in this->flags.
+@@ -318,6 +320,11 @@
+ 
+   uint8_t* android_relocs_;
+   size_t android_relocs_size_;
++
++  const ElfW(Addr)* relr_;
++  size_t relr_count_;
++  const ElfW(Addr)* android_relr_;
++  size_t android_relr_count_;
+ 
+   const char* soname_;
+   std::string realpath_;
+diff --git a/hybris/common/o/linker_soinfo.cpp b/hybris/common/o/linker_soinfo.cpp
+--- a/hybris/common/o/linker_soinfo.cpp
++++ b/hybris/common/o/linker_soinfo.cpp
+@@ -91,6 +91,11 @@
+   android_relocs_ = nullptr;
+   android_relocs_size_ = 0;
+ 
++  relr_ = nullptr;
++  relr_count_ = 0;
++  android_relr_ = nullptr;
++  android_relr_count_ = 0;
++
+   versym_ = nullptr;
+   verdef_ptr_ = 0;
+   verdef_cnt_ = 0;
+diff --git a/hybris/common/o/linker.cpp b/hybris/common/o/linker.cpp
+--- a/hybris/common/o/linker.cpp
++++ b/hybris/common/o/linker.cpp
+@@ -3177,6 +3177,36 @@
+         }
+         break;
+ 
++      case DT_RELR:
++        relr_ = reinterpret_cast<const ElfW(Addr)*>(load_bias + d->d_un.d_ptr);
++        break;
++
++      case DT_RELRSZ:
++        relr_count_ = d->d_un.d_val / sizeof(ElfW(Addr));
++        break;
++
++      case DT_RELRENT:
++        if (d->d_un.d_val != sizeof(ElfW(Addr))) {
++          DL_ERR("invalid DT_RELRENT: %zu", static_cast<size_t>(d->d_un.d_val));
++          return false;
++        }
++        break;
++
++      case DT_ANDROID_RELR:
++        android_relr_ = reinterpret_cast<const ElfW(Addr)*>(load_bias + d->d_un.d_ptr);
++        break;
++
++      case DT_ANDROID_RELRSZ:
++        android_relr_count_ = d->d_un.d_val / sizeof(ElfW(Addr));
++        break;
++
++      case DT_ANDROID_RELRENT:
++        if (d->d_un.d_val != sizeof(ElfW(Addr))) {
++          DL_ERR("invalid DT_ANDROID_RELRENT: %zu", static_cast<size_t>(d->d_un.d_val));
++          return false;
++        }
++        break;
++
+       // ignored (see DT_RELCOUNT comments for details)
+       case DT_RELACOUNT:
+         break;
+@@ -3201,6 +3231,36 @@
+       case DT_RELENT:
+         if (d->d_un.d_val != sizeof(ElfW(Rel))) {
+           DL_ERR("invalid DT_RELENT: %zu", static_cast<size_t>(d->d_un.d_val));
++          return false;
++        }
++        break;
++
++      case DT_RELR:
++        relr_ = reinterpret_cast<const ElfW(Addr)*>(load_bias + d->d_un.d_ptr);
++        break;
++
++      case DT_RELRSZ:
++        relr_count_ = d->d_un.d_val / sizeof(ElfW(Addr));
++        break;
++
++      case DT_RELRENT:
++        if (d->d_un.d_val != sizeof(ElfW(Addr))) {
++          DL_ERR("invalid DT_RELRENT: %zu", static_cast<size_t>(d->d_un.d_val));
++          return false;
++        }
++        break;
++
++      case DT_ANDROID_RELR:
++        android_relr_ = reinterpret_cast<const ElfW(Addr)*>(load_bias + d->d_un.d_ptr);
++        break;
++
++      case DT_ANDROID_RELRSZ:
++        android_relr_count_ = d->d_un.d_val / sizeof(ElfW(Addr));
++        break;
++
++      case DT_ANDROID_RELRENT:
++        if (d->d_un.d_val != sizeof(ElfW(Addr))) {
++          DL_ERR("invalid DT_ANDROID_RELRENT: %zu", static_cast<size_t>(d->d_un.d_val));
+           return false;
+         }
+         break;
+@@ -3442,6 +3502,39 @@
+   return true;
+ }
+ 
++bool soinfo::relocate_relr(const ElfW(Addr)* relr, size_t count) {
++  if (relr == nullptr || count == 0) {
++    return true;
++  }
++  const size_t bitmap_bits = sizeof(ElfW(Addr)) * 8 - 1;
++  ElfW(Addr)* where = nullptr;
++  for (size_t i = 0; i < count; ++i) {
++    const ElfW(Addr) entry = relr[i];
++    if ((entry & 1) == 0) {
++      if ((entry & (sizeof(ElfW(Addr)) - 1)) != 0) {
++        DL_ERR("invalid RELR address 0x%" PRIxPTR " in \"%s\"",
++               static_cast<uintptr_t>(entry), get_realpath());
++        return false;
++      }
++      where = reinterpret_cast<ElfW(Addr)*>(load_bias + entry);
++      *where += load_bias;
++      ++where;
++    } else {
++      if (where == nullptr) {
++        DL_ERR("RELR bitmap without a preceding address in \"%s\"", get_realpath());
++        return false;
++      }
++      for (size_t bit = 1; bit <= bitmap_bits; ++bit) {
++        if ((entry & (static_cast<ElfW(Addr)>(1) << bit)) != 0) {
++          where[bit - 1] += load_bias;
++        }
++      }
++      where += bitmap_bits;
++    }
++  }
++  return true;
++}
++
+ bool soinfo::link_image(const soinfo_list_t& global_group, const soinfo_list_t& local_group,
+                         const android_dlextinfo* extinfo) {
+ 
+@@ -3483,6 +3576,11 @@
+   }
+ #endif
+ 
++  if (!relocate_relr(relr_, relr_count_) ||
++      !relocate_relr(android_relr_, android_relr_count_)) {
++    return false;
++  }
++
+   if (android_relocs_ != nullptr) {
+     // check signature
+     if (android_relocs_size_ > 3 &&

@@ -43,6 +43,8 @@ on:
       - 'device/**'
       # A patch to a synced project only takes effect in an image build.
       - 'patches/**'
+      # Bridge sources/patches and staging scripts are packed into the image.
+      - 'tools/**'
       - '.github/workflows/build-aera.yml'
 
   # Retry has to come from *outside* the job. When a hosted runner dies, none of

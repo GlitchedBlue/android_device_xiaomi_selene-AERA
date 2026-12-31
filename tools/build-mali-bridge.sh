@@ -55,6 +55,16 @@ checkout_pinned() {
 
 checkout_pinned "$HYBRIS_REPO" "$HYBRIS_SHA" "$HYBRIS_SRC"
 checkout_pinned "$HEADERS_REPO" "$HEADERS_SHA" "$HEADERS_SRC"
+
+# Android 16/17 system and vendor libraries compact R_*_RELATIVE
+# relocations into DT_RELR/DT_ANDROID_RELR. The pinned libhybris predates
+# RELR and otherwise leaves pointers (including DT_INIT_ARRAY entries in
+# libc++.so) unrelocated, so add support before building the bridge.
+RELR_PATCH="$SCRIPT_DIR/libhybris-relr.patch"
+test -f "$RELR_PATCH" || { echo "ERROR: missing $RELR_PATCH" >&2; exit 1; }
+git -C "$HYBRIS_SRC" apply --check "$RELR_PATCH"
+git -C "$HYBRIS_SRC" apply "$RELR_PATCH"
+
 python3 "$SCRIPT_DIR/fetch-github-dir.py" \
     "$BROWSER_REPO" "$BROWSER_SHA" source/hybris "$BROWSER_SRC"
 
@@ -226,6 +236,9 @@ for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
 for rel in required:
     if not os.path.isfile(os.path.join(root, rel)):
         raise SystemExit("bridge runtime is missing " + rel)
+linker = open(os.path.join(root, "libhybris/linker/libo.z.so"), "rb").read()
+if b"RELR bitmap without a preceding address" not in linker:
+    raise SystemExit("libhybris linker is missing the RELR relocation patch")
 print("bridge runtime: %d ELF files, %.1f KiB" % (files, total / 1024.0))
 needed = set()
 for dirpath, dirnames, filenames in os.walk(root):
