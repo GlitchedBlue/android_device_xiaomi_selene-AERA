@@ -25,10 +25,10 @@
 > thing that always gets you out of a bad flash.
 >
 > Current release:
-> [`aera-selene-52770356540`](https://github.com/GlitchedBlue/android_device_xiaomi_selene-AERA/releases/tag/aera-selene-52770356540)
-> — `boot.img` 67,108,864 bytes, sha256 `42279d498993c52841c56f1eb8d52879e5ccf837f3edb108be235b84e4efca4d`;
-> `boot-4.14.img` 67,108,864 bytes, sha256 `0876f8fb5be5650790ec4c2f10f4060925491e1e8745a7ea2bcf6d0844fafffe`;
-> `AERA-R1.0-Alpha-Unofficial-selene.zip` 56,611,874 bytes, sha256 `15fe1d29b2e3ebd7688fd5f268fcf3816f3b6c89a00052f6a39a2d77cf253d96`.
+> [`aera-selene-53133729492`](https://github.com/GlitchedBlue/android_device_xiaomi_selene-AERA/releases/tag/aera-selene-53133729492)
+> — `boot.img` 67,108,864 bytes, sha256 `3ce834276dc7d58a8accb6fd9fcfc75eaaacef3b3d3e6ca2f2135043ce6be5f8`;
+> `boot-4.14.img` 67,108,864 bytes, sha256 `0a49ade6068f90015e4b727f32b263fbfe21bbc9da5eaa280a74fea72f92a45d`;
+> `AERA-R1.0-Alpha-Unofficial-selene.zip` 56,778,778 bytes, sha256 `625a303ce936496ae82b0d35580b6600f6b30c9fea55226f1f993782e88a40fc`.
 
 ## Before you start
 
@@ -208,8 +208,13 @@ dual-boot rollback from this project is `AERA-selene-dualboot-dieD419.img`
 - **Slot `_b` is untested.** The boot script handles the suffix in code, but
   only `_a` was booted on hardware.
 - **Mobile data is not available.** WiFi is the only network path.
-- **Browser untested.** The browser was not exercised in the release hardware
-  pass; the UI/browser run only through the silent audio fallback.
+- **Browser: Mali rendering works; long-form YouTube stops after ~60 s.**
+  On LineageOS 24 + `boot.img` (release `aera-selene-53133729492`) the Browser
+  renders on the Mali GPU and touched YouTube playback runs to ~1:00 before
+  YouTube stops it with "Something went wrong" (server-side SABR/PO-token
+  rejection; see `README.md` *Known limitations*). Short clips and direct
+  `<video>` work; audio is the silent fallback; the stock MIUI 14 lane has not
+  been Browser-tested.
 - **WiFi release tests still open:** saved-network auto-connect after reboot,
   manual join, off/on/off/on, disconnect/reconnect, MAC stability,
   Unicode/symbol credentials and Android WiFi after recovery are not yet

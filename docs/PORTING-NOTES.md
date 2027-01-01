@@ -201,8 +201,12 @@ needs.
    WiFi; after erasing `userdata`/`md_udc`/`metadata` the first normal MIUI boot
    with `boot-4.14.img` fell back to recovery (`BootMonitor`) and the next boot
    succeeded.
-9. **Browser untested:** the browser was not exercised in the release hardware
-   pass; the UI/browser run only through AERA's silent audio fallback.
+9. **Browser limitation:** LineageOS 24 + `boot.img` (release
+   `aera-selene-53133729492`) renders the Browser and mobile YouTube on the
+   Mali GPU; a touched video plays to ~1:00 then YouTube stops it (server-side
+   SABR/PO-token rejection; see `README.md` *Known limitations*). Short clips
+   and direct `<video>` work; audio is the silent fallback; Browser is
+   untested on the stock MIUI 14 lane.
 10. **Stale inline comments:** some older comments in
     `recovery/root/init.recovery.mt6768.rc` and
     `gralloc1_compat/Android.bp` still describe the pre-boot-only blob-store

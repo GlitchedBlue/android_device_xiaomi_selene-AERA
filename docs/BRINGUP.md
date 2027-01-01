@@ -2,7 +2,7 @@
 
 This maps the AERA wiki's **Device bring-up** page
 (<https://aera-recovery.com/wiki/#bringup>) against the Xiaomi Redmi 10
-(`selene`) port at release `aera-selene-52770356540` (AERA 16, `R1.0`,
+(`selene`) port at release `aera-selene-53133729492` (AERA 16, `R1.0`,
 Unofficial/Alpha). The wiki is the checklist; this page records status, the
 evidence behind it, and what is still open. Nothing below is claimed without a
 pointer to evidence or an explicit "not tested" label.
@@ -19,7 +19,7 @@ pointer to evidence or an explicit "not tested" label.
 | Wi-Fi | partial | LineageOS 24 + `boot.img`: supplicant/`wpa_cli` PONG/scan verified on the release; stock MIUI 14 + `boot-4.14.img`: AERA WiFi RPC/UI verified (enabled, scanned networks; manual `wpa_cli ping` is `Permission denied` on MIUI); fresh-`/data` socket-dir fix verified; full release connection matrix open |
 | Mobile data | **not implemented** | intentional; WiFi-only, no `aera-cellular-provider` |
 | Audio | **not implemented** (optional) | silent fallback only; kernel ALSA card present but no AERA bridge |
-| Browser | **untested** | not exercised in the release hardware pass; the UI/browser run through the silent audio fallback |
+| Browser | **Mali GPU works, long-form YouTube limited** | release `aera-selene-53133729492` on LineageOS 24 + `boot.img`: fresh runtime on relaunch, clean jail, mobile YouTube rendered with `WPEWebProcess` on the phone's `libGLES_mali.so`; touched video played to ~1:00 then hit YouTube's server-side ~60 s SABR/PO-token rejection. Short clips work; audio silent fallback; stock MIUI 14 lane not Browser-tested |
 | USB & PC | done, fastbootd re-test open | MTP, exFAT, USB init verified; fastbootd actual slot/partition state not re-tested in this pass |
 | Settings | done, persistence re-test open | early caches at `/data/recovery`; locked-user persistence not re-verified |
 | Release checks | in progress / honest | status Unofficial, limitations published, CI builds real artifacts |
@@ -362,16 +362,29 @@ pointer to evidence or an explicit "not tested" label.
   - Out of lane: `boot.img` (4.19) on stock MIUI 14 — normal boot fails
     (`checkpoint_merge` rejected → Rescue Party/recovery), GPU CPU-readback;
     unsupported. `boot-4.14.img` on LOS24 vendor — GPU DDK mismatch.
+- Tested on 2027-01-01 on the release `53133729492` (`boot.img`, LineageOS 24,
+  phone `boot_a`): flashed the release asset (readback matched; rollback backup
+  matched the old `boot_a`), booted AERA (`ro.build.date.utc_aera=1798807540`),
+  Mali browser properties, `/gpu/browser-lib64/libGLES_mali.so`,
+  `/sbin/aera-browser-mali`, `/dev/mali0`, `/dev/ion`, clean
+  `/system/bin/aera-browser-jail` (`fd6143e3…`). After clearing AERA Browser
+  from recents and relaunching it, a fresh runtime extracted, `m.youtube.com`
+  rendered, and `WPEWebProcess` mapped the runtime's `libGLES_mali.so`,
+  `/usr/lib/mali/libEGL.so.1.0.0` and `/dev/mali0`; a touched video played and
+  rendered to ~1:00 then stopped with YouTube's "Something went wrong"
+  (server-side SABR/PO-token rejection; see README *Known limitations*).
+  `boot-4.14.img` and the installer ZIP from this run were not re-flashed;
+  earlier releases were left untouched.
 - Still open on the release artifact: full Wi-Fi matrix above, slot `_b`,
   fastbootd state, sideload smoke test, secondary user, no-passcode/locked-user
-  settings, non-MIUI 4.14 vendors, browser (untested), and audio (not
-  implemented). `format-data`
+  settings, non-MIUI 4.14 vendors, Browser on the stock MIUI 14 lane, and audio
+  (not implemented). `format-data`
   was attempted and **fails** while MIUI's `dm-8` mapping is active (`make_f2fs
   ... /dev/block/mmcblk0p53 ... Error: In use by the system!`; `aera wipe data`
   fails; `partition /data unmap` is not a valid command) — not fixed in this
   release.
-- Plugins, update detection, root target inspection and PC Connection were not
-  exercised; Root Manager is off.
+- Other plugins (Telegram, SysInfo, RetroArch), update detection, root target
+  inspection and PC Connection were not exercised; Root Manager is off.
 
 ## Logs and evidence collection
 
@@ -415,9 +428,11 @@ Missing `logcat` output can mean `logd` was not packaged; check
    fails with `make_f2fs ... /dev/block/mmcblk0p53 ... Error: In use by the
    system!` while MIUI's `dm-8` mapping is active; `aera wipe data` fails and
    `partition /data unmap` is not a valid command.
-9. Smoke-test the browser on both lanes (LineageOS 24 + `boot.img` and stock
-   MIUI 14 + `boot-4.14.img`) and record pass/fail; it is untested on the
-   release build.
+9. Browser: LineageOS 24 + `boot.img` is verified on release
+   `aera-selene-53133729492` (Mali GPU, fresh runtime, YouTube home, touched
+   playback to ~1:00 then server-side stop). Still open: Browser on stock
+   MIUI 14 + `boot-4.14.img`; long-form YouTube beyond ~60 s (SABR/PO-token
+   rejection, not fixed); audible audio.
 
 See [`../HANDOFF.md`](../HANDOFF.md) for the current release record and
 [`HISTORY.md`](HISTORY.md) for the detailed bring-up log.

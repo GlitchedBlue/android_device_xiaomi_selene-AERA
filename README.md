@@ -38,19 +38,20 @@ The release carries one boot image per verified ROM lane:
   4.19 vendor and its r32p1 userspace rejects the 4.14 kernel's older Mali DDK
   (`user 11.31, kernel 11.27`).
 
-Current release: [`aera-selene-52770356540`](https://github.com/GlitchedBlue/android_device_xiaomi_selene-AERA/releases/tag/aera-selene-52770356540)
-— `boot.img` `67,108,864` bytes, sha256 `42279d498993c52841c56f1eb8d52879e5ccf837f3edb108be235b84e4efca4d`; `boot-4.14.img`
-`67,108,864` bytes, sha256 `0876f8fb5be5650790ec4c2f10f4060925491e1e8745a7ea2bcf6d0844fafffe`;
-`AERA-R1.0-Alpha-Unofficial-selene.zip` `56,611,874` bytes, sha256
-`15fe1d29b2e3ebd7688fd5f268fcf3816f3b6c89a00052f6a39a2d77cf253d96`.
+Current release: [`aera-selene-53133729492`](https://github.com/GlitchedBlue/android_device_xiaomi_selene-AERA/releases/tag/aera-selene-53133729492)
+— `boot.img` `67,108,864` bytes, sha256 `3ce834276dc7d58a8accb6fd9fcfc75eaaacef3b3d3e6ca2f2135043ce6be5f8`; `boot-4.14.img`
+`67,108,864` bytes, sha256 `0a49ade6068f90015e4b727f32b263fbfe21bbc9da5eaa280a74fea72f92a45d`;
+`AERA-R1.0-Alpha-Unofficial-selene.zip` `56,778,778` bytes, sha256
+`625a303ce936496ae82b0d35580b6600f6b30c9fea55226f1f993782e88a40fc`.
 The community announcement lists these assets as `boot-4.19.img` (release
 asset `boot.img`), `boot-4.14.img`, and `recovery.zip` (release asset
 `AERA-R1.0-Alpha-Unofficial-selene.zip`).
 
 This release ships the runtime compression from `a5493b4` (2026-12-30), which
 leaves headroom for AnyKernel3 kernels (see *Runtime compression and
-AnyKernel3 kernels*). The previous release `aera-selene-52547518639` predates
-it.
+AnyKernel3 kernels*), and the Mali Browser backend (see *Browser Mali
+integration*). The previous release `aera-selene-52770356540` predates the
+Browser Mali backend. Earlier releases remain untouched.
 
 | Area | State |
 | --- | --- |
@@ -70,15 +71,17 @@ it.
 | Dual boot | **Works** — the lane image boots the ROM normally and AERA on recovery request: LineageOS 24 with `boot.img`; stock MIUI 14 with `boot-4.14.img` (first boot after a fresh MIUI data wipe may need a second boot) |
 | Audio | **Not implemented** — AERA's silent fallback only; no audible playback (see *Audio*) |
 | Mobile data | **Not enabled** — intentional; WiFi is the only network path |
-| Browser | **Untested** — not exercised in the release hardware pass; the UI/browser run only through the silent audio fallback |
+| Browser | **Works via Mali GPU; long-form YouTube limited** — release `aera-selene-53133729492` on LineageOS 24 + `boot.img`: fresh runtime on relaunch, clean jail, `m.youtube.com` rendered with `WPEWebProcess` using the phone's `libGLES_mali.so`/`/dev/mali0`; a touched video played to ~1:00, then YouTube stopped it with "Something went wrong" (server-side ~60 s SABR/PO-token rejection, see *Known limitations*). Short clips and direct `<video>` work; audio is the silent fallback; Browser untested on the stock MIUI 14 lane |
 
 ### Verified on the device
 
 Verified across the bring-up builds, on the 2026-12-27 boot-only image
 (`52135854078`), on the 2026-12-29 boot-HAL/data fix builds (`52519926371`),
-on release `aera-selene-52547518639`, and on the current release
-`aera-selene-52770356540`. Unless a date is named, the item is prior bring-up
-evidence and not a fresh re-test of every release artifact.
+on releases `aera-selene-52547518639` and `aera-selene-52770356540`, and on
+the current release `aera-selene-53133729492` (`boot.img` on LineageOS 24;
+the current `boot-4.14.img` and installer ZIP were not re-flashed in that
+pass). Unless a date is named, the item is prior bring-up evidence and not a
+fresh re-test of every release artifact.
 
 - **LineageOS 24 (Android 17, SDK 37) with `boot.img` (4.19), 2026-12-29:**
   flashed `boot.img` to `boot_a` and booted Android normally; `adb reboot
@@ -93,6 +96,20 @@ evidence and not a fresh re-test of every release artifact.
   `AERA-R1.0-Alpha-Unofficial-selene.zip` installed on-device with `aera flash`
   (`Finished installing AERA!`, exit 0), patched `boot_a`/`boot_b`, and booted
   AERA with the same kernel, boot HAL and zero-copy GPU.
+- **Release `aera-selene-53133729492` (Mali Browser backend), 2027-01-01:**
+  `boot.img` (`3ce83427…`) flashed to `boot_a` on LineageOS 24 (rollback
+  backup matched pre-flash `boot_a`; readback matched) and booted AERA
+  (`ro.build.date.utc_aera=1798807540`). Mali Browser properties,
+  `/gpu/browser-lib64/libGLES_mali.so`, `/sbin/aera-browser-mali`, `/dev/mali0`,
+  `/dev/ion` and `/system/bin/aera-browser-jail` (`fd6143e3…`) verified. After
+  clearing recents and relaunching AERA Browser, a fresh `/tmp/aera-web-*`
+  runtime extracted (clean worker `192d4c85…`), `https://m.youtube.com/`
+  rendered, and `WPEWebProcess` mapped the runtime's `libGLES_mali.so`,
+  `/usr/lib/mali/libEGL.so.1.0.0` and `/dev/mali0` (Mali GPU rendering). With a
+  touch, "Crab Rave" (3:13) played and rendered frames to about 1:00, then
+  stopped with YouTube's "Something went wrong" message (the long-form
+  limitation below). The release `boot-4.14.img` and installer ZIP were not
+  re-flashed during this pass; earlier releases were left untouched.
 - **Release `aera-selene-52770356540` (runtime compression), 2026-12-30:**
   `boot.img` (`42279d49…`) booted AERA on dieD `4.19.325` over LineageOS 24
   (`AERA runtime: unpacked successfully in 4190 ms`), zero-copy GPU, `/data`
@@ -442,9 +459,19 @@ leaves no new log there. Reproduce failures by eye, or add your own logging.
 - **Mobile data is not implemented.** The `ccmni*` interfaces exist, but there
   is no RIL, netd, telephony stack or `aera-cellular-provider`. WiFi is the only
   network path. `AERA_ENABLE_MOBILE_DATA` is deliberately left unset.
-- **Browser untested.** The browser was not exercised in the release hardware
-  pass; the UI/browser run only through AERA's silent audio fallback, with no
-  audible sound.
+- **Browser: Mali rendering and short video work; long-form YouTube stops
+  after ~60 s.** Verified on LineageOS 24 + `boot.img` (release
+  `aera-selene-53133729492`): the Browser UI and mobile YouTube render on the
+  Mali GPU, and a touched video plays and renders frames to about 1:00 (Crab
+  Rave, 3:13) before YouTube stops it with "Something went wrong". Captured
+  `videoplayback` SABR traffic shows `STREAM_PROTECTION_STATUS` status 3 after
+  roughly 5–6 MB and ~145-byte rejections while the PO token
+  (`streamerContext` field 2) rotates per request; headed Edge receives a
+  stable token and plays on, while headless Edge (with or without GPU)
+  behaves like WPE. The runtime has no WebGL context backend (enabling the
+  WebGL setting still yields no context); disabling MSE and a Safari user
+  agent did not change it. Audio is the silent fallback. The stock MIUI 14
+  lane has not been Browser-tested.
 - **Only boot slot `_a` is tested on hardware.** The boot script derives the
   slot suffix and handles `_b` in code, but `vendor_b`/`system_b` has not been
   booted. Flash `boot_a`, keep a rollback image, and treat `_b` as untested.
@@ -501,6 +528,36 @@ leaves no new log there. Reproduce failures by eye, or add your own logging.
   1440×3200 logical canvas and renders it to the physical 1080×2400 panel; the
   `engine initialized at logical 1440x3200 on physical 1080x2400` line is
   expected AERA behaviour, not a driver defect.
+
+### Browser Mali integration
+
+The Browser (signed AERA Browser plugin runtime v1.5.6, unchanged) uses
+selene's stock Mali driver through an offscreen EGL bridge instead of software
+rendering. CI checks out `apkreader/android_bootable_recovery` branch
+`mali-testing` and applies `patches/**` (patch 0006 sets
+`WPE_SHELL_MEDIA_DISK_CACHE_PATH=/tmp/cache` in the browser jail).
+`.github/workflows/mali-bridge-test.yml` / `tools/build-mali-bridge.sh` build
+the pinned offscreen libhybris EGL bridge and the main workflow stages it at
+`/sbin/aera-browser-mali`. `device.mk` sets
+`ro.aera.browser.mali_libraries=/gpu/browser-lib64`,
+`ro.aera.browser.android_sdk=33` and
+`ro.aera.browser.mali_bridge=/sbin/aera-browser-mali`, and
+`selene-gpu-libraries.sh` stages the ROM's graphics closure as real files in
+`/gpu/browser-lib64`.
+
+Verified on release `aera-selene-53133729492` (`boot.img`, LineageOS 24,
+2027-01-01): after clearing AERA Browser from recents and relaunching it, a
+fresh `/tmp/aera-web-*` runtime was extracted (the jail's clean hash
+`fd6143e3ea8419d304db00944f102782c165b6a2e7bb4df621f11a00e7a1f654` was
+restored before the test), the mobile YouTube home page rendered, and
+`WPEWebProcess` mapped `/gpu/browser-lib64/libGLES_mali.so`,
+`/usr/lib/mali/libEGL.so.1.0.0` and `/dev/mali0`. Touching "Crab Rave" (3:13)
+on the mobile YouTube page played and rendered video to about 1:00, then
+stopped with "Something went wrong. Refresh or try again later."
+
+Audio remains the silent fallback. Long-form YouTube playback is limited by
+YouTube's server-side SABR/PO-token check (see *Known limitations*). The stock
+MIUI 14 lane (`boot-4.14.img`) has not been Browser-tested.
 
 ### GPU acceleration
 
