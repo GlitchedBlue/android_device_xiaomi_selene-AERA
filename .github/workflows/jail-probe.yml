@@ -38,6 +38,7 @@ jobs:
           #define kFrameBytes (kWidth * kHeight * 4)
           #define kSharedBytes (kFrameBytes * 2)
           #define kMagic 0x41525032u
+          #define kAck 10u
 
           struct Message {
             uint32_t magic;
@@ -48,12 +49,22 @@ jobs:
             char text[2048];
           };
 
+          static int send_ack(int fd, uint32_t seq) {
+            struct Message ack;
+            memset(&ack, 0, sizeof(ack));
+            ack.magic = kMagic;
+            ack.kind = kAck;
+            ack.sequence = seq;
+            return send(fd, &ack, sizeof(ack), MSG_DONTWAIT | MSG_NOSIGNAL) == (ssize_t)sizeof(ack);
+          }
+
           int main(int argc, char **argv) {
             if (argc < 2) {
-              fprintf(stderr, "usage: aera-probe RUNTIME [SECONDS] [URL]\n");
+              fprintf(stderr, "usage: aera-probe RUNTIME [SECONDS] [URL] [ACK=0|1]\n");
               return 2;
             }
             const int seconds = argc > 2 ? atoi(argv[2]) : 6;
+            const int ack_frames = argc > 4 ? atoi(argv[4]) : 0;
             const int frame = (int)syscall(SYS_memfd_create, "aera-probe-frame", 0);
             if (frame < 0 || ftruncate(frame, kSharedBytes)) {
               perror("probe frame");
@@ -87,12 +98,14 @@ jobs:
             close(frame);
             close(sv[1]);
             fcntl(sv[0], F_SETFL, fcntl(sv[0], F_GETFL, 0) | O_NONBLOCK);
-            printf("probe: jail pid %d runtime %s seconds %d\n", (int)pid, argv[1], seconds);
+            printf("probe: jail pid %d runtime %s seconds %d ack=%d\n", (int)pid, argv[1], seconds, ack_frames);
             fflush(stdout);
 
-            int status = 0, frames = 0, done = 0;
+            int status = 0, frames = 0, acks = 0, done = 0;
             int peer_msgs = 0;
             int opened = 0;
+            int have_ack = 0;
+            uint32_t ack_seq = 0;
             for (int tick = 0; tick < seconds * 10 && !done; tick++) {
               if (argc > 3 && !opened && tick == 10) {
                 struct Message open;
@@ -106,6 +119,12 @@ jobs:
                 fflush(stdout);
                 opened = 1;
               }
+              if (have_ack) {
+                if (send_ack(sv[0], ack_seq)) {
+                  have_ack = 0;
+                  acks++;
+                }
+              }
               for (;;) {
                 struct Message m;
                 ssize_t n = recv(sv[0], &m, sizeof(m), 0);
@@ -115,6 +134,7 @@ jobs:
                     printf("probe: bad magic 0x%x kind=%u\n", m.magic, m.kind);
                   } else if (m.kind == 32) {
                     frames++;
+                    if (ack_frames) { ack_seq = m.sequence; have_ack = 1; }
                   } else {
                     m.text[sizeof(m.text) - 1] = 0;
                     printf("probe: MSG kind=%u seq=%u x=%d y=%d value=%u text=%s\n",
@@ -135,11 +155,11 @@ jobs:
               }
               pid_t r = waitpid(pid, &status, WNOHANG);
               if (r == pid) {
-                printf("probe: jail exited after %dms status=0x%x exited=%d code=%d signaled=%d sig=%d frames=%d msgs=%d\n",
+                printf("probe: jail exited after %dms status=0x%x exited=%d code=%d signaled=%d sig=%d frames=%d acks=%d msgs=%d\n",
                        tick * 100, status, WIFEXITED(status),
                        WIFEXITED(status) ? WEXITSTATUS(status) : -1,
                        WIFSIGNALED(status), WIFSIGNALED(status) ? WTERMSIG(status) : 0,
-                       frames, peer_msgs);
+                       frames, acks, peer_msgs);
                 fflush(stdout);
                 done = 1;
                 break;
@@ -147,8 +167,8 @@ jobs:
               usleep(100000);
             }
             if (!done) {
-              printf("probe: jail still alive after %ds frames=%d msgs=%d; sending SIGTERM\n",
-                     seconds, frames, peer_msgs);
+              printf("probe: jail still alive after %ds frames=%d acks=%d msgs=%d; sending SIGTERM\n",
+                     seconds, frames, acks, peer_msgs);
               fflush(stdout);
               kill(pid, SIGTERM);
               int waited = 0;
