@@ -68,8 +68,9 @@ concurrency:
   # Run 52505096427 repeated that in v2: its build telemetry stopped at t+339s
   # and it stopped responding to cancellation, so it holds v2 until the 350
   # minute job timeout. v3 (run 52510023148) then hung in the Cleanup step for
-  # over an hour; v4 keeps new dispatches from waiting behind either of them.
-  group: aera-selene-v4
+  # over an hour; v4 (runs 53133109190/53133465180) did the same in the
+  # slimhub Cleanup step, so v5 keeps new dispatches from waiting behind it.
+  group: aera-selene-v5
   cancel-in-progress: false
 
 permissions:
